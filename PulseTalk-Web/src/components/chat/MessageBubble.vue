@@ -56,6 +56,7 @@
                 <div class="img-error"><el-icon><Picture /></el-icon> 图片加载失败</div>
               </template>
             </el-image>
+            <div v-if="message.body.caption" class="image-caption">{{ message.body.caption }}</div>
           </div>
 
           <!-- 红包消息 -->
@@ -254,6 +255,13 @@ const redPacketInfo = computed(() => {
     max-width: min(240px, 100%);
     max-height: 240px;
     display: block;
+  }
+
+  .image-caption {
+    padding: 10px 12px;
+    max-width: 300px;
+    border-top: 1px solid $border-light;
+    white-space: pre-wrap;
   }
 
   .img-error {

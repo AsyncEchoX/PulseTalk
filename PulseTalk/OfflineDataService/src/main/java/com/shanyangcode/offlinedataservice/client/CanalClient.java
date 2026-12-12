@@ -1,6 +1,7 @@
 package com.shanyangcode.offlinedataservice.client;
 
 
+import com.shanyangcode.common.utils.ImageMessageStorage;
 import java.text.SimpleDateFormat;
 import java.util.*;
 
@@ -287,8 +288,7 @@ public class CanalClient implements CommandLineRunner {
         messageResponse.setCreatedTime(map.get("created_time"));
 
         // 根据消息类型解析 content
-        MessageBody body = new MessageBody();
-        body.setContent(map.get("content"));
+        MessageBody body = ImageMessageStorage.decode(type, map.get("content"));
         if (StringUtils.isEmpty(map.get("reply_id"))) {
             body.setReplyId(null);
         } else {

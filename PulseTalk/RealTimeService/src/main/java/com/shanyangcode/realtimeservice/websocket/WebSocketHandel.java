@@ -81,6 +81,10 @@ public class WebSocketHandel extends SimpleChannelInboundHandler<TextWebSocketFr
 
     public void sendMessageKafka(String message, Channel channel) {
         MessageRequest messageRequest = JSONUtil.toBean(message, MessageRequest.class);
+        // 发送者以通过鉴权的通道为准，不能由客户端指定图片所属用户。
+        String userId = ChannelManager.getUserIdByChannel(channel);
+        if (userId == null) return;
+        messageRequest.setSenderId(Long.valueOf(userId));
         messageRequest.setMessageId(SnowflakeDynamicUtil.nextId());
         messageRequest.setCreatedTime(new Date());
 

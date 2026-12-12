@@ -36,6 +36,21 @@ export const useChatStore = defineStore('chat', () => {
   const activeSessionId = ref<string>('')
   const messagesMap = ref<Record<string, ChatMessage[]>>({})
   const hasMoreMap = ref<Record<string, boolean>>({})
+  const imageRequests = ref<Record<string, string>>({})
+  const imageTimers = new Map<string, number>()
+
+  function finishImageRequest(sessionId: string) {
+    window.clearTimeout(imageTimers.get(sessionId))
+    imageTimers.delete(sessionId)
+    delete imageRequests.value[sessionId]
+  }
+
+  function trackImageRequest(sessionId: string, clientId: string) {
+    finishImageRequest(sessionId)
+    imageRequests.value[sessionId] = clientId
+    imageTimers.set(sessionId, window.setTimeout(() => finishImageRequest(sessionId), 130_000))
+  }
+
   const loadingSessions = ref(false)
   const loadingMessages = ref(false)
   const loadingMore = ref(false)
@@ -424,7 +439,8 @@ export const useChatStore = defineStore('chat', () => {
     session: ChatSession,
     type: number,
     content: string,
-    replyId?: string | null
+    replyId?: string | null,
+    caption?: string
   ): boolean {
     const userStore = useUserStore()
     const wsStore = useWebSocketStore()
@@ -443,6 +459,7 @@ export const useChatStore = defineStore('chat', () => {
       sessionType: session.sessionType,
       body: {
         content,
+        caption,
         replyId: replyId ?? null
       },
       clientMessageId
@@ -458,7 +475,7 @@ export const useChatStore = defineStore('chat', () => {
       clientMessageId,
       nickname: userStore.userInfo?.nickname,
       avatar: userStore.userInfo?.avatar,
-      body: { content, replyId: replyId ?? null },
+      body: payload.body,
       localKey: clientMessageId,
       timestamp: now,
       sendStatus: 'sending',
@@ -480,6 +497,9 @@ export const useChatStore = defineStore('chat', () => {
       upsertMessageIntoList(session.sessionId, optimistic)
     }
 
+    if (session.sessionType === SessionType.ROBOT && type === MessageType.IMAGE) {
+      trackImageRequest(session.sessionId, clientMessageId)
+    }
     session.lastMessage = formatMessagePreview(type, content)
     session.lastMessageTime = '刚刚'
     session.lastTimestamp = now
@@ -497,17 +517,22 @@ export const useChatStore = defineStore('chat', () => {
       ...current,
       sendStatus: ok ? (session?.sessionType === SessionType.ROBOT ? 'sent' : 'sending') : 'failed'
     }
+    if (ok && session?.sessionType === SessionType.ROBOT && msg.type === MessageType.IMAGE && msg.clientMessageId) {
+      trackImageRequest(msg.sessionId, msg.clientMessageId)
+    }
     upsertMessageIntoList(msg.sessionId, updated)
     return ok
   }
 
-  async function sendImageMessage(session: ChatSession, file: File): Promise<boolean> {
+  async function sendImageMessage(session: ChatSession, file: File, caption?: string): Promise<boolean> {
     const uid = useUserStore().userId
     if (!uid) return false
-    const safeName = `chat_${uid}_${Date.now()}_${file.name}`
+    const rawName = (file.name || 'image.png').replace(/[/\\\x00-\x1f\x7f]+/g, '_').trim() || 'image.png'
+    const safeName = `chat_${uid}_${Date.now()}_${rawName}`
     const { uploadUrl, downloadUrl } = await getUploadUrl(safeName)
     await uploadFileToMinio(uploadUrl, file)
-    return sendChatMessage(session, MessageType.IMAGE, downloadUrl)
+    return sendChatMessage(session, MessageType.IMAGE, downloadUrl, null,
+      session.sessionType === SessionType.ROBOT ? caption?.trim() || undefined : undefined)
   }
 
   async function sendRedPacketMessage(
@@ -539,6 +564,10 @@ export const useChatStore = defineStore('chat', () => {
 
   function handleIncomingChatMessage(raw: MessageResponse) {
     const normalized = normalizeMessage(raw)
+    if (normalized.senderId === AI_ASSISTANT_ID && normalized.clientMessageId &&
+        imageRequests.value[normalized.sessionId] === normalized.clientMessageId) {
+      finishImageRequest(normalized.sessionId)
+    }
     // 如果收到红包消息的 content 是 JSON 字符串，顺便提取展示字段
     if (normalized.type === MessageType.RED_PACKET && normalized.body?.content?.startsWith('{')) {
       try {
@@ -618,6 +647,7 @@ export const useChatStore = defineStore('chat', () => {
   }
 
   function reset() {
+    imageTimers.forEach((_, id) => finishImageRequest(id))
     sessions.value = []
     activeSessionId.value = ''
     messagesMap.value = {}
@@ -632,6 +662,7 @@ export const useChatStore = defineStore('chat', () => {
     activeSession,
     activeMessages,
     messagesMap,
+    imageRequests,
     hasMoreMap,
     loadingSessions,
     loadingMessages,

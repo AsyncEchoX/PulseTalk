@@ -4,6 +4,7 @@ package com.shanyangcode.aiservice.controller;
 import com.shanyangcode.aiservice.Monitor.MonitorContext;
 import com.shanyangcode.aiservice.Monitor.MonitorContextHolder;
 import com.shanyangcode.aiservice.ai.AiChat;
+import com.shanyangcode.aiservice.ai.VisionChat;
 import com.shanyangcode.aiservice.model.dto.KnowledgeRequest;
 import com.shanyangcode.common.model.dto.ChatRequest;
 import dev.langchain4j.data.document.Document;
@@ -29,6 +30,9 @@ public class AiChatController {
     @Resource
     private AiChat aiChat;
 
+    @Resource
+    private VisionChat visionChat;
+
 
     @Resource
     private EmbeddingStoreIngestor embeddingStoreIngestor;
@@ -38,43 +42,44 @@ public class AiChatController {
 
     private final  String  TARGET_FILENAME = "PulseTalk.md";
 
-//    @GetMapping("/chat")
-//    public String chat(String sessionId, String prompt) {
-//        return aiChat.chat(sessionId, prompt);
-//    }
-
     @PostMapping("/chat")
-    public String chat(@RequestBody ChatRequest chatRequest) {
-        MonitorContextHolder.setContext(MonitorContext.builder().userId(chatRequest.getUserId()).sessionId(chatRequest.getSessionId()).build());
-        String chat = aiChat.chat(chatRequest.getSessionId(), chatRequest.getPrompt());
-        MonitorContextHolder.clearContext();
-        return chat;
+    public String chat(@RequestBody ChatRequest request) {
+        MonitorContextHolder.setContext(context(request));
+        try {
+            return request.getImage() == null
+                    ? aiChat.chat(request.getSessionId(), request.getPrompt())
+                    : visionChat.chat(request);
+        } catch (IllegalArgumentException e) {
+            if (request.getImage() == null) throw e;
+            return "无法解析图片，请检查图片格式、大小与提问内容。";
+        } catch (RuntimeException e) {
+            if (request.getImage() == null) throw e;
+            log.warn("图片分析失败，原因 {}", e.getClass().getSimpleName());
+            return "图片分析暂时不可用，请稍后重新发送。";
+        } finally {
+            MonitorContextHolder.clearContext();
+        }
     }
 
-
-//    @PostMapping("/streamChat")
-//    public Flux<String> streamChat(@RequestBody ChatRequest chatRequest) {
-//        return aiChat.streamChat(chatRequest.getSessionId(), chatRequest.getPrompt());
-//    }
-
-
-
-
     @PostMapping("/streamChat")
-    public Flux<String> streamChat(@RequestBody ChatRequest chatRequest) {
-        MonitorContext context = MonitorContext.builder()
-                .userId(chatRequest.getUserId())
-                .sessionId(chatRequest.getSessionId())
-                .build();
-
+    public Flux<String> streamChat(@RequestBody ChatRequest request) {
         return Flux.defer(() -> {
-            MonitorContextHolder.setContext(context);
-            return aiChat.streamChat(chatRequest.getSessionId(), chatRequest.getPrompt())
-                    .doFinally(signal -> MonitorContextHolder.clearContext());
+            MonitorContextHolder.setContext(context(request));
+            try {
+                Flux<String> stream = request.getImage() == null
+                        ? aiChat.streamChat(request.getSessionId(), request.getPrompt())
+                        : visionChat.stream(request);
+                return stream.doFinally(signal -> MonitorContextHolder.clearContext());
+            } catch (RuntimeException e) {
+                MonitorContextHolder.clearContext();
+                throw e;
+            }
         });
     }
 
-
+    private MonitorContext context(ChatRequest request) {
+        return MonitorContext.builder().userId(request.getUserId()).sessionId(request.getSessionId()).build();
+    }
 
     @PostMapping("/insert")
     public String insertKnowledge(@RequestBody KnowledgeRequest knowledgeRequest) {
@@ -141,6 +146,3 @@ public class AiChatController {
         return aiChat.chatSummary(historyLog);
     }
 }
-
-
-

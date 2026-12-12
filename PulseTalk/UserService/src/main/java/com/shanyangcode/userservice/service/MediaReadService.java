@@ -1,5 +1,6 @@
 package com.shanyangcode.userservice.service;
 
+import com.shanyangcode.common.utils.ImageMessageStorage;
 import com.shanyangcode.common.common.ErrorCode;
 import com.shanyangcode.common.constant.CommonConstant;
 import com.shanyangcode.common.constant.MessageTypeConstant;
@@ -70,7 +71,8 @@ public class MediaReadService {
         // 消息 ID 是主键。比对实际存储的引用，防止用会话内的消息 ID 签发其他对象。
         return jdbc.queryForList("SELECT content FROM message WHERE message_id = ? AND session_id = ? AND type = ?",
                         String.class, request.messageId(), request.sessionId(), MessageTypeConstant.IMAGE_MESSAGE)
-                .contains(request.reference());
+                .stream().map(value -> ImageMessageStorage.decode(MessageTypeConstant.IMAGE_MESSAGE, value))
+                .anyMatch(body -> request.reference().equals(body.getContent()));
     }
 
     public record ReadUrl(String url, int expiresInSeconds) {

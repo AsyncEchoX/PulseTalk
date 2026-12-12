@@ -72,11 +72,13 @@
       </div>
 
       <MessageInput
+        :key="session.sessionId"
+        :analyzing="Boolean(chatStore.imageRequests[session.sessionId])"
         :is-ai-session="session.sessionType === SessionType.ROBOT"
         :uploading-image="uploadingImage"
         :ws-connected="wsStore.isConnected"
         @send-text="handleSendText"
-        @send-image="handleSendImage"
+        :send-image="handleSendImage"
         @open-red-packet="rpSendVisible = true"
       />
 
@@ -214,16 +216,18 @@ function handleSendText(text: string) {
   }
 }
 
-async function handleSendImage(file: File) {
-  if (!session.value) return
+async function handleSendImage(file: File, caption?: string) {
+  if (!session.value) return false
   uploadingImage.value = true
   try {
-    const ok = await sendImage(session.value, file)
+    const ok = await sendImage(session.value, file, caption)
     if (!ok) {
       ElMessage.error('图片消息推送失败，请检查 WebSocket 连接')
     }
+    return true // WebSocket 失败时，消息气泡已提供重试入口
   } catch (err) {
     ElMessage.error(err instanceof Error ? err.message : '图片上传失败')
+    return false
   } finally {
     uploadingImage.value = false
   }

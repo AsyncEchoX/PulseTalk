@@ -24,18 +24,21 @@ logging:
     dev.langchain4j.mcp: ERROR
 
 
+qwen:
+  base-url: ${QWEN_BASE_URL:https://dashscope.aliyuncs.com/compatible-mode/v1}
+
 langchain4j:
   community:
     dashscope:
       chat-model:
-        model-name: qwen-max
-        api-key: xxxx
+        model-name: ${QWEN_CHAT_MODEL:qwen4-max}
+        api-key: ${QWEN_API_KEY:}
       streaming-chat-model:
-        model-name: qwen-max
-        api-key: xxxx
+        model-name: ${QWEN_CHAT_MODEL:qwen4-max}
+        api-key: ${QWEN_API_KEY:}
       embedding-model:
         model-name: text-embedding-v4
-        api-key: xxx
+        api-key: ${QWEN_API_KEY:}
 
 
 bigmodel:

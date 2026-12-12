@@ -1,5 +1,6 @@
 package com.shanyangcode.aiservice.job;
 
+import com.shanyangcode.aiservice.config.EmbeddingStoreConfig;
 import dev.langchain4j.data.document.Document;
 import dev.langchain4j.data.document.loader.FileSystemDocumentLoader;
 import dev.langchain4j.store.embedding.EmbeddingStoreIngestor;
@@ -25,11 +26,18 @@ public class RagDataLoader implements CommandLineRunner {
     @Resource
     private EmbeddingStoreIngestor embeddingStoreIngestor;
 
+    @Resource
+    private EmbeddingStoreConfig storeConfig;
+
     @Override
     public void run(String... args) {
         log.info("RAG - 开始加载本地基础文档，路径: {}", docsPath);
         try {
 
+            if (storeConfig.hasDocuments()) {
+                log.info("RAG - 已有知识库，保留向量并跳过重复导入");
+                return;
+            }
             List<Document> documents = FileSystemDocumentLoader.loadDocuments(docsPath);
 
             if (!documents.isEmpty()) {

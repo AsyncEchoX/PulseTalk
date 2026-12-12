@@ -1,5 +1,6 @@
 package com.shanyangcode.offlinedataservice.service.impl;
 
+import com.shanyangcode.common.utils.ImageMessageStorage;
 import cn.hutool.core.bean.BeanUtil;
 import com.alibaba.fastjson2.JSON;
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
@@ -54,6 +55,8 @@ public class MessageServiceImpl extends ServiceImpl<MessageMapper, Message>
         // 红包消息：将整个 body 序列化为 JSON 存入 content
         if (type != null && type == MessageTypeConstant.RED_PACKET_MESSAGE) {
             message.setContent(JSON.toJSONString(messageRequest.getBody()));
+        } else if (type != null && type == MessageTypeConstant.IMAGE_MESSAGE) {
+            message.setContent(ImageMessageStorage.encode(body));
         } else {
             message.setContent(body.getContent());
         }
@@ -176,8 +179,7 @@ public class MessageServiceImpl extends ServiceImpl<MessageMapper, Message>
             // MySQL 的 Date 转时间戳字符串，保持和 Redis 数据格式一致
             response.setCreatedTime(String.valueOf(msg.getCreatedTime().getTime()));
 
-            MessageBody body = new MessageBody();
-            body.setContent(msg.getContent());
+            MessageBody body = ImageMessageStorage.decode(msg.getType(), msg.getContent());
             body.setReplyId(msg.getReplyId());
             response.setBody(body);
 

@@ -1,7 +1,28 @@
 <template>
-  <div class="input-container">
+  <div
+    class="input-container"
+    :class="{ dragging }"
+    @paste="onPaste"
+    @dragover.prevent="dragging = isAiSession && !uploadingImage"
+    @dragleave="dragging = false"
+    @drop.prevent="onDrop"
+  >
+    <div v-if="preview" class="attachment">
+      <el-image :src="preview" :preview-src-list="[preview]" preview-teleported fit="cover" />
+      <div class="file-info">
+        <strong>{{ pendingFile?.name }}</strong>
+        <span>发送后由通义千问分析，请勿上传敏感信息</span>
+      </div>
+      <el-button :icon="Close" :disabled="uploadingImage" circle text aria-label="移除图片" @click="clearImage" />
+    </div>
+    <div v-else-if="analyzing" class="analysis-status" role="status">
+      <el-icon class="is-loading"><Loading /></el-icon> 正在分析图片…
+    </div>
     <textarea
       v-model="draft"
+      ref="editor"
+      :disabled="isAiSession && uploadingImage"
+      :maxlength="pendingFile ? 4000 : undefined"
       aria-label="消息内容"
       class="msg-textarea"
       :placeholder="placeholder"
@@ -38,7 +59,7 @@
       <input
         ref="fileInputRef"
         type="file"
-        accept="image/*"
+        :accept="isAiSession ? 'image/png,image/jpeg,image/webp' : 'image/*'"
         class="hidden-file"
         @change="handleFileSelected"
       />
@@ -61,8 +82,8 @@
       <el-button
         type="primary"
         size="default"
-        :loading="sending"
-        :disabled="!draft.trim() || sending"
+        :loading="sending || (isAiSession && uploadingImage)"
+        :disabled="(!draft.trim() && !pendingFile) || sending || (isAiSession && uploadingImage)"
         @click="submit"
       >
         发送 <el-icon class="el-icon--right"><Promotion /></el-icon>
@@ -72,19 +93,20 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref } from 'vue'
 import { ElMessage } from 'element-plus'
-import { Loading, Picture, Present, Promotion } from '@element-plus/icons-vue'
+import { Close, Loading, Picture, Present, Promotion } from '@element-plus/icons-vue'
 
 const props = defineProps<{
   isAiSession: boolean
   wsConnected: boolean
   uploadingImage?: boolean
+  analyzing?: boolean
+  sendImage: (file: File, caption?: string) => Promise<boolean>
 }>()
 
 const emit = defineEmits<{
   sendText: [text: string]
-  sendImage: [file: File]
   openRedPacket: []
 }>()
 
@@ -98,9 +120,60 @@ const draft = ref('')
 const sending = ref(false)
 const fileInputRef = ref<HTMLInputElement>()
 
-const placeholder = computed(() =>
-  props.isAiSession ? '向脉语 AI 助手提问…' : '输入消息内容…'
-)
+const pendingFile = ref<File>()
+const preview = ref('')
+const dragging = ref(false)
+const editor = ref<HTMLTextAreaElement>()
+
+const placeholder = computed(() => {
+  if (pendingFile.value) return '想了解图片中的什么？留空可直接分析'
+  return props.isAiSession ? '向脉语 AI 助手提问，或粘贴、拖入图片…' : '输入消息内容…'
+})
+
+function clearImage() {
+  if (preview.value) URL.revokeObjectURL(preview.value)
+  preview.value = ''
+  pendingFile.value = undefined
+}
+onBeforeUnmount(clearImage)
+
+function prepareImage(file: File) {
+  if (props.uploadingImage) return
+  if (file.size === 0 || file.size > 10 * 1024 * 1024) {
+    ElMessage.warning('请选择不超过 10 MB 的非空图片')
+    return
+  }
+  if (!props.isAiSession) {
+    void props.sendImage(file)
+    return
+  }
+  if (!['image/png', 'image/jpeg', 'image/webp'].includes(file.type)) {
+    ElMessage.warning('AI 支持 PNG、JPEG 和 WebP 图片')
+    return
+  }
+  clearImage()
+  pendingFile.value = file
+  preview.value = URL.createObjectURL(file)
+  nextTick(() => editor.value?.focus())
+}
+
+function onPaste(event: ClipboardEvent) {
+  if (!props.isAiSession) return
+  const file = event.clipboardData?.files[0]
+  if (!file) return
+  event.preventDefault()
+  prepareImage(file)
+}
+
+function onDrop(event: DragEvent) {
+  dragging.value = false
+  if (!props.isAiSession || !event.dataTransfer?.files.length) return
+  if (event.dataTransfer.files.length > 1) {
+    ElMessage.warning('每次请发送一张图片')
+    return
+  }
+  prepareImage(event.dataTransfer.files[0])
+}
 
 function appendEmoji(emoji: string) {
   draft.value += emoji
@@ -113,9 +186,24 @@ function handleKeydown(e: KeyboardEvent) {
   }
 }
 
-function submit() {
-  if (sending.value) return
+async function submit() {
+  if (sending.value || (props.isAiSession && props.uploadingImage)) return
   const text = draft.value.trim()
+  if (pendingFile.value) {
+    if (text.length > 4000) {
+      ElMessage.warning('图片提问最多 4000 字')
+      return
+    }
+    if (!props.wsConnected) {
+      ElMessage.warning('连接恢复后再发送图片')
+      return
+    }
+    if (await props.sendImage(pendingFile.value, text)) {
+      clearImage()
+      draft.value = ''
+    }
+    return
+  }
   if (!text) return
   sending.value = true
   try {
@@ -136,12 +224,7 @@ function handleFileSelected(e: Event) {
   const input = e.target as HTMLInputElement
   const file = input.files?.[0]
   input.value = ''
-  if (!file) return
-  if (file.size > 10 * 1024 * 1024) {
-    ElMessage.warning('图片大小不能超过 10MB')
-    return
-  }
-  emit('sendImage', file)
+  if (file) prepareImage(file)
 }
 </script>
 
@@ -156,7 +239,23 @@ function handleFileSelected(e: Event) {
   border: 1px solid #d7e2e2;
   box-shadow: $shadow;
   transition: border-color .16s, box-shadow .16s;
-  &:focus-within { border-color: $brand-primary; box-shadow: 0 0 0 3px rgba($brand-primary, .08); }
+  &.dragging, &:focus-within { border-color: $brand-primary; box-shadow: 0 0 0 3px rgba($brand-primary, .08); }
+}
+.attachment, .analysis-status {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 10px;
+  font-size: 13px;
+  color: $brand-primary;
+}
+.attachment {
+  padding: 8px;
+  background: $bg-list-hover;
+  border-radius: $radius;
+  .el-image { width: 52px; height: 52px; flex: none; border-radius: 6px; }
+  .file-info { flex: 1; min-width: 0; color: $text-muted; font-size: 12px; }
+  strong { @include truncate; display: block; color: $text-primary; font-size: 14px; }
 }
 .msg-textarea {
   display: block;

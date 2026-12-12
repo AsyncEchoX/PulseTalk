@@ -37,7 +37,7 @@
 ## 三、启动前配置（`.env.local`）
 
 项目根目录已提供 `.env.local.example`（模板）和 `.env.local`（已写入 `.gitignore`）：
-- `QWEN_API_KEY`：用于 `AiService` 调用 DashScope (`qwen-max` & `text-embedding-v4`)。
+- `QWEN_API_KEY`：用于 `AiService` 调用 DashScope (`qwen4-max` & `text-embedding-v4`)。
 - `BIGMODEL_MCP_ENABLED=false`、`BIGMODEL_API_KEY=placeholder-...`：默认关闭智谱 MCP 联网搜索以免缺少 Key 导致 `AiService` 启动失败；如需启用请填入真实 Key 并设为 `true`。
 - `MAIL_USERNAME` / `MAIL_PASSWORD`：发送真实邮箱验证码或 AI 邮件工具前，请替换为你的 QQ 邮箱及 SMTP 授权码。
 

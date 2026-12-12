@@ -3,6 +3,7 @@ package com.shanyangcode.realtimeservice.consumer;
 import cn.hutool.core.bean.BeanUtil;
 import cn.hutool.json.JSONUtil;
 import com.shanyangcode.common.constant.CommonConstant;
+import com.shanyangcode.common.constant.MessageTypeConstant;
 import com.shanyangcode.common.constant.SessionTypeConstant;
 import com.shanyangcode.common.model.dto.ChatRequest;
 import com.shanyangcode.common.model.dto.MessageBody;
@@ -38,6 +39,9 @@ public class ConsumerMessageService {
     private AiServiceClient aiServiceClient;
 
     @Resource
+    private AiImageReader aiImageReader;
+
+    @Resource
     private KafkaTemplate<String, String> kafkaTemplate;
 
 
@@ -58,23 +62,22 @@ public class ConsumerMessageService {
     public void aiSignalMessage(MessageRequest messageRequest) {
         MessageResponse messageResponse = createMessageResponse(messageRequest);
         messageResponse.setMessageId(SnowflakeDynamicUtil.nextId());
-        // 获取 AI 回复
-        ChatRequest chatRequest = new ChatRequest();
-        chatRequest.setPrompt(messageRequest.getBody().getContent());
-        chatRequest.setSessionId(messageRequest.getSessionId());
-        chatRequest.setUserId(messageRequest.getSenderId());
-        String chat = aiServiceClient.chat(chatRequest);
-
-
-        MessageBody messageBody = messageResponse.getBody();
-        messageBody.setContent(chat);
-        messageResponse.setBody(messageBody);
+        MessageBody reply = new MessageBody();
+        reply.setContent(askAssistant(messageRequest));
+        messageResponse.setType(MessageTypeConstant.TEXT_MESSAGE);
+        messageResponse.setBody(reply);
         messageResponse.setSenderId(CommonConstant.AI_ID);
 
-        pushMessageToUser(messageResponse, chatRequest.getUserId());
-        BeanUtil.copyProperties(messageResponse,messageRequest);
+        pushMessageToUser(messageResponse, messageRequest.getSenderId());
+        MessageRequest storedReply = new MessageRequest();
+        BeanUtil.copyProperties(messageRequest, storedReply);
+        storedReply.setMessageId(messageResponse.getMessageId());
+        storedReply.setSenderId(CommonConstant.AI_ID);
+        storedReply.setReceiverId(messageRequest.getSenderId());
+        storedReply.setBody(reply);
+        storedReply.setType(MessageTypeConstant.TEXT_MESSAGE);
 
-        kafkaTemplate.send(CommonConstant.KAFKA_MESSAGE_TOPIC_STORE, JSONUtil.toJsonStr(messageRequest)).whenComplete((success, failure) -> {
+        kafkaTemplate.send(CommonConstant.KAFKA_MESSAGE_TOPIC_STORE, JSONUtil.toJsonStr(storedReply)).whenComplete((success, failure) -> {
             if (failure != null) {
                 // 生产者生产失败
                 System.err.println("生产者生产失败: " + failure.getMessage());
@@ -87,6 +90,34 @@ public class ConsumerMessageService {
     }
 
 
+
+    private String askAssistant(MessageRequest request) {
+        boolean image = Integer.valueOf(MessageTypeConstant.IMAGE_MESSAGE).equals(request.getType());
+        if (request.getBody() == null) {
+            return image ? "图片读取失败，请确认图片不超过 10 MB，重新上传后再试。" : "AI 暂时无法回答，请稍后重试。";
+        }
+        ChatRequest input = new ChatRequest();
+        input.setSessionId(request.getSessionId());
+        input.setUserId(request.getSenderId());
+        if (image) {
+            try {
+                input.setImage(aiImageReader.read(request));
+                input.setPrompt(request.getBody().getCaption());
+            } catch (Exception e) {
+                log.warn("AI 图片读取失败，消息 {}，原因 {}", request.getMessageId(), e.getClass().getSimpleName());
+                return "图片读取失败，请确认图片不超过 10 MB，重新上传后再试。";
+            }
+        } else {
+            input.setPrompt(request.getBody().getContent());
+        }
+        try {
+            String answer = aiServiceClient.chat(input);
+            if (answer != null && !answer.isBlank()) return answer;
+        } catch (Exception e) {
+            log.warn("AI 请求失败，消息 {}，原因 {}", request.getMessageId(), e.getClass().getSimpleName());
+        }
+        return image ? "图片分析失败，请检查图片格式或稍后重试。" : "AI 暂时无法回答，请稍后重试。";
+    }
 
     public void signalMessage(MessageRequest messageRequest) {
         MessageResponse messageResponse = createMessageResponse(messageRequest);

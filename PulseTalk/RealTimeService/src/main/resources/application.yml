@@ -1,4 +1,10 @@
 spring:
+  cloud:
+    openfeign:
+      client:
+        config:
+          AiService:
+            readTimeout: 125000
   application:
     name: RealTimeService
   profiles:

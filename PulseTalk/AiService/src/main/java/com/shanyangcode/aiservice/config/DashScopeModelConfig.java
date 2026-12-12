@@ -1,11 +1,12 @@
 package com.shanyangcode.aiservice.config;
 
+import java.time.Duration;
 import java.util.List;
 
 
 import com.shanyangcode.aiservice.Monitor.AiModelMonitorListener;
-import dev.langchain4j.community.model.dashscope.QwenChatModel;
-import dev.langchain4j.community.model.dashscope.QwenStreamingChatModel;
+import dev.langchain4j.model.openai.OpenAiChatModel;
+import dev.langchain4j.model.openai.OpenAiStreamingChatModel;
 import dev.langchain4j.model.chat.ChatModel;
 import dev.langchain4j.model.chat.StreamingChatModel;
 import jakarta.annotation.Resource;
@@ -23,13 +24,19 @@ public class DashScopeModelConfig {
     @Value("${langchain4j.community.dashscope.chat-model.model-name}")
     private String modelName;
 
+    @Value("${qwen.base-url}")
+    private String baseUrl;
+
     @Resource
     private AiModelMonitorListener aiModelMonitorListener;
 
     @Bean
     @Primary
     public ChatModel chatModel() {
-        return QwenChatModel.builder()
+        return OpenAiChatModel.builder()
+                .maxRetries(0)
+                .baseUrl(baseUrl)
+                .timeout(Duration.ofSeconds(110))
                 .apiKey(apiKey)
                 .modelName(modelName)
                 .listeners(List.of(aiModelMonitorListener))
@@ -39,7 +46,9 @@ public class DashScopeModelConfig {
     @Bean
     @Primary
     public StreamingChatModel streamingChatModel() {
-        return QwenStreamingChatModel.builder()
+        return OpenAiStreamingChatModel.builder()
+                .baseUrl(baseUrl)
+                .timeout(Duration.ofSeconds(110))
                 .apiKey(apiKey)
                 .modelName(modelName)
                 .listeners(List.of(aiModelMonitorListener))

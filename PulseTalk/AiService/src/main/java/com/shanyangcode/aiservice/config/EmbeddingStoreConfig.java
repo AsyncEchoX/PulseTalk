@@ -4,6 +4,8 @@ import dev.langchain4j.data.segment.TextSegment;
 import dev.langchain4j.store.embedding.EmbeddingStore;
 import dev.langchain4j.store.embedding.pgvector.PgVectorEmbeddingStore;
 import lombok.RequiredArgsConstructor;
+import java.sql.DriverManager;
+import java.sql.SQLException;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -30,12 +32,21 @@ public class EmbeddingStoreConfig {
     @Value("${pgvector.table}")
     private String table;
 
+    public boolean hasDocuments() throws SQLException {
+        if (!table.matches("[a-zA-Z_][a-zA-Z0-9_]*")) throw new IllegalArgumentException("无效的向量表名");
+        try (var db = DriverManager.getConnection("jdbc:postgresql://" + host + ":" + port + "/" + database, user, password);
+             var query = db.createStatement();
+             var rows = query.executeQuery("SELECT 1 FROM " + table + " LIMIT 1")) {
+            return rows.next();
+        }
+    }
+
     @Bean
     public EmbeddingStore<TextSegment> initEmbeddingStore() {
 
         return PgVectorEmbeddingStore.builder()
                 .table(table)
-                .dropTableFirst(true)
+                .dropTableFirst(false)
                 .createTable(true)
                 .host(host)
                 .port(port)
@@ -46,4 +57,3 @@ public class EmbeddingStoreConfig {
                 .build();
     }
 }
-

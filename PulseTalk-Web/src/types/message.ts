@@ -14,6 +14,7 @@ export enum MessageType {
 
 export interface MessageBody {
   content: string
+  caption?: string
   replyId?: string | null
   redPacketId?: string | null
   redPacketWrapperText?: string | null
