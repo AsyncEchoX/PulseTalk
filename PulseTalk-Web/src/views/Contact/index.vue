@@ -1,7 +1,13 @@
 <template>
-  <div class="contact-page">
-    <div class="contact-list-panel">
+  <div class="contact-page split-page" :class="{ 'show-detail': showDetail }">
+    <div class="contact-list-panel list-panel">
       <div class="panel-header">
+        <h1>联系人</h1>
+        <el-button :icon="Plus" type="primary" title="添加好友" @click="addFriendVisible = true">
+          添加好友
+        </el-button>
+      </div>
+      <div class="panel-search">
         <el-input
           v-model="searchKey"
           placeholder="筛选好友"
@@ -9,46 +15,46 @@
           :prefix-icon="Search"
           @input="handleFilter"
         />
-        <el-button :icon="UserFilled" title="添加好友" @click="addFriendVisible = true">
-          添加
-        </el-button>
       </div>
 
       <div class="sub-actions">
-        <el-button link type="primary" @click="createGroupVisible = true">+ 发起群聊</el-button>
-        <el-button link type="info" @click="friendStore.fetchFriends()">刷新列表</el-button>
+        <el-button link :icon="ChatLineRound" type="primary" @click="createGroupVisible = true">发起群聊</el-button>
+        <el-button link :loading="friendStore.loadingFriends" :icon="Refresh" type="info" @click="friendStore.fetchFriends()">刷新列表</el-button>
       </div>
 
-      <div v-loading="friendStore.loadingFriends" class="friend-list">
-        <div
+      <div v-loading="friendStore.loadingFriends" class="friend-list panel-items">
+        <button
+          type="button"
           v-for="item in friendStore.friends"
           :key="item.userId"
-          class="friend-item"
+          class="friend-item panel-item"
           :class="{ active: selectedId === item.userId }"
-          @click="selectFriend(item.userId)"
+          :aria-pressed="selectedId === item.userId"
+          @click="openFriend(item.userId)"
         >
-          <MediaAvatar :size="40" :src="item.avatar || undefined">
+          <MediaAvatar :size="46" :src="item.avatar || undefined">
             {{ getAvatarInitial(item.nickname) }}
           </MediaAvatar>
-          <div class="friend-meta">
-            <div class="friend-name">
+          <div class="item-meta">
+            <div class="item-name">
               <span>{{ item.nickname }}</span>
               <el-tag v-if="item.status === FriendStatusEnum.BLOCKED" size="small" type="danger">
                 已拉黑
               </el-tag>
             </div>
-            <div class="friend-sig">{{ item.signature || '暂无个性签名' }}</div>
+            <div class="item-preview">{{ item.signature || '暂无个性签名' }}</div>
           </div>
-        </div>
+        </button>
 
         <div v-if="!friendStore.loadingFriends && friendStore.friends.length === 0" class="empty-tip">
-          <el-empty description="暂无好友，点击右上角添加好友" :image-size="68" />
+          <el-empty :description="searchKey ? '没有匹配的好友' : '暂无好友，点击右上角添加好友'" :image-size="68" />
         </div>
       </div>
     </div>
 
-    <div class="detail-stage">
-      <div v-if="detail" v-loading="friendStore.loadingDetail" class="detail-card">
+    <div class="detail-stage detail-pane">
+      <el-button class="back-btn" :icon="ArrowLeft" text @click="showDetail = false">返回联系人</el-button>
+      <div v-if="detail" v-loading="friendStore.loadingDetail" class="detail-card surface">
         <div class="detail-header">
           <MediaAvatar :size="68" :src="detail.avatar || undefined">
             {{ getAvatarInitial(detail.nickname) }}
@@ -62,7 +68,7 @@
           </div>
         </div>
 
-        <el-descriptions :column="1" border class="detail-info">
+        <el-descriptions :column="1" border class="info-table">
           <el-descriptions-item label="邮箱">{{ detail.email || '未设置' }}</el-descriptions-item>
           <el-descriptions-item label="手机号">{{ detail.phone || '未绑定' }}</el-descriptions-item>
           <el-descriptions-item label="性别">{{ genderText(detail.gender) }}</el-descriptions-item>
@@ -70,8 +76,8 @@
           <el-descriptions-item label="会话 ID">{{ detail.sessionId || '暂无会话' }}</el-descriptions-item>
         </el-descriptions>
 
-        <div class="detail-actions">
-          <el-button type="primary" :disabled="!detail.sessionId" @click="startChat(detail.sessionId)">
+        <div class="detail-actions actions">
+          <el-button type="primary" :icon="ChatLineRound" :disabled="!detail.sessionId" @click="startChat(detail.sessionId)">
             发消息
           </el-button>
           <el-button
@@ -85,8 +91,8 @@
         </div>
       </div>
 
-      <div v-else class="empty-stage">
-        <el-empty description="选择左侧好友查看详细资料" :image-size="96" />
+      <div v-else class="empty-stage" v-loading="friendStore.loadingDetail">
+        <el-empty v-if="!friendStore.loadingDetail" description="请选择好友查看详细资料" :image-size="96" />
       </div>
     </div>
 
@@ -100,7 +106,7 @@ import MediaAvatar from '@/components/MediaAvatar.vue'
 import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { Search, UserFilled } from '@element-plus/icons-vue'
+import { ArrowLeft, ChatLineRound, Plus, Refresh, Search } from '@element-plus/icons-vue'
 import CreateGroupDialog from '@/components/chat/CreateGroupDialog.vue'
 import AddFriendDialog from '@/components/contact/AddFriendDialog.vue'
 import { useChatStore } from '@/stores/chat'
@@ -112,6 +118,7 @@ const router = useRouter()
 const friendStore = useFriendStore()
 const chatStore = useChatStore()
 
+const showDetail = ref(false)
 const searchKey = ref('')
 const selectedId = ref('')
 const addFriendVisible = ref(false)
@@ -132,6 +139,16 @@ function handleFilter() {
   filterTimer = window.setTimeout(() => {
     friendStore.fetchFriends(searchKey.value.trim())
   }, 250)
+}
+
+async function openFriend(id: string) {
+  showDetail.value = true
+  try {
+    await selectFriend(id)
+  } catch {
+    // 请求拦截器会提示错误，避免停留在上一位联系人的资料页。
+    showDetail.value = false
+  }
 }
 
 async function selectFriend(friendId: string) {
@@ -156,7 +173,7 @@ async function startChat(sessionId: string | null) {
   if (!sessionId) return
   await chatStore.initSessions()
   await chatStore.selectSession(sessionId)
-  router.push('/chat')
+  router.push({ path: '/chat', state: { openConversation: true } })
 }
 
 async function handleToggleBlock() {
@@ -178,6 +195,7 @@ async function handleDelete() {
   if (!confirmed) return
 
   await friendStore.removeFriend(detail.value.userId)
+  showDetail.value = false
   selectedId.value = ''
   await chatStore.initSessions()
   ElMessage.success('已删除好友')
@@ -187,122 +205,42 @@ async function handleDelete() {
 <style scoped lang="scss">
 @use '@/assets/styles/variables.scss' as *;
 
-.contact-page {
-  flex: 1;
-  min-width: 0;
-  height: 100%;
-  display: flex;
-  overflow: hidden;
-}
-
-.contact-list-panel {
-  width: 296px;
-  flex-shrink: 0;
-  background: $bg-list;
-  border-right: 1px solid $border-light;
-  display: flex;
-  flex-direction: column;
-}
-
-.panel-header {
-  padding: 14px 12px 10px;
-  background: $bg-white;
-  display: flex;
-  gap: 8px;
-}
-
 .sub-actions {
-  padding: 6px 12px 10px;
-  background: $bg-white;
-  border-bottom: 1px solid $border-light;
   display: flex;
   justify-content: space-between;
+  padding: 0 18px 14px;
+  border-bottom: 1px solid $border-light;
+  margin-bottom: 8px;
 }
-
-.friend-list {
-  flex: 1;
-  overflow-y: auto;
-  padding: 6px;
-}
-
-.friend-item {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 10px;
-  border-radius: 10px;
-  cursor: pointer;
-
-  &:hover {
-    background: $bg-list-hover;
-  }
-
-  &.active {
-    background: $bg-list-active;
-  }
-}
-
-.friend-meta {
-  min-width: 0;
-  flex: 1;
-
-  .friend-name {
-    font-size: 14px;
-    font-weight: 600;
-    display: flex;
-    align-items: center;
-    gap: 6px;
-  }
-
-  .friend-sig {
-    margin-top: 3px;
-    font-size: 12px;
-    color: $text-secondary;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-}
-
 .detail-stage {
-  flex: 1;
-  background: $bg-chat;
   display: flex;
+  flex-direction: column;
   align-items: center;
-  justify-content: center;
-  padding: 24px;
+  flex: 1;
+  min-width: 0;
+  padding: clamp(14px, 3vw, 42px);
+  overflow-y: auto;
 }
-
-.detail-card {
-  width: 480px;
-  max-width: 100%;
-  background: $bg-white;
-  border-radius: 14px;
-  padding: 28px;
-  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.05);
-}
-
+.detail-card, .empty-stage { margin: auto; flex: none; width: min(100%, 530px); }
+.detail-card { padding: clamp(18px, 2.5vw, 32px); }
 .detail-header {
   display: flex;
   align-items: center;
-  gap: 16px;
-  margin-bottom: 20px;
-
-  h2 {
-    margin: 0 0 4px;
-    font-size: 20px;
-  }
-
-  .uid {
-    margin: 0 0 6px;
-    font-size: 12px;
-    color: $text-muted;
-  }
+  gap: 18px;
+  margin-bottom: 24px;
+  h2 { margin: 0; font-size: 21px; }
+  .uid { margin: 0 0 6px; font-size: 13px; color: $text-muted; }
 }
-
-.detail-actions {
-  margin-top: 22px;
-  display: flex;
-  gap: 10px;
+.detail-actions { margin-top: 26px; }
+.detail-actions .el-button:first-child { margin-right: auto; }
+.empty-stage { min-height: 164px; }
+@media (max-width: $mobile) {
+  .detail-stage { padding-top: 10px; }
+  .back-btn { align-self: flex-start; padding: 0; margin-bottom: 12px; }
+  .detail-card { margin-top: 0; padding: 18px 14px; }
+  .detail-actions .el-button {
+    flex: 1;
+    &:first-child { flex-basis: 100%; }
+  }
 }
 </style>

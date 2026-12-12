@@ -12,14 +12,13 @@
       }"
     >
       <div class="avatar-col">
-        <MediaAvatar
+        <ChatAvatar
           v-if="!compact"
           :size="36"
-          :src="senderAvatar || undefined"
-          :class="{ 'ai-avatar': isAiSender }"
-        >
-          {{ isAiSender ? 'AI' : getAvatarInitial(senderName) }}
-        </MediaAvatar>
+          :name="senderName"
+          :src="senderAvatar"
+          :is-ai="isAiSender"
+        />
       </div>
 
       <div class="content-col">
@@ -54,13 +53,14 @@
               @show="refreshIfExpired"
             >
               <template #error>
-                <div class="img-error">图片加载失败</div>
+                <div class="img-error"><el-icon><Picture /></el-icon> 图片加载失败</div>
               </template>
             </el-image>
           </div>
 
           <!-- 红包消息 -->
-          <div
+          <button
+            type="button"
             v-else-if="message.type === MessageType.RED_PACKET"
             class="redpacket-card"
             @click="emit('openRedPacket', redPacketInfo.redPacketId)"
@@ -73,7 +73,7 @@
               </div>
             </div>
             <div class="rp-footer">脉语红包</div>
-          </div>
+          </button>
 
           <!-- 文本 / Emoji 消息 -->
           <div v-else class="text-bubble" :class="{ emoji: message.type === MessageType.EMOJI }">
@@ -86,13 +86,13 @@
 </template>
 
 <script setup lang="ts">
-import MediaAvatar from '@/components/MediaAvatar.vue'
+import ChatAvatar from './ChatAvatar.vue'
 import { computed } from 'vue'
-import { WarningFilled } from '@element-plus/icons-vue'
+import { Picture, WarningFilled } from '@element-plus/icons-vue'
 import { AI_ASSISTANT_ID } from '@/config/demoAccounts'
 import { useMediaUrl } from '@/composables/useMediaUrl'
 import { MessageType, type ChatMessage } from '@/types/message'
-import { formatDividerTime, getAvatarInitial } from '@/utils/format'
+import { formatDividerTime } from '@/utils/format'
 
 const props = defineProps<{
   message: ChatMessage
@@ -141,15 +141,14 @@ const redPacketInfo = computed(() => {
 
 .time-divider {
   text-align: center;
-  margin: 14px 0 10px;
+  margin: 18px 0 14px;
 
   span {
     display: inline-block;
     padding: 2px 10px;
     font-size: 11.5px;
     color: $text-muted;
-    background: rgba(0, 0, 0, 0.05);
-    border-radius: 10px;
+    font-variant-numeric: tabular-nums;
   }
 }
 
@@ -160,7 +159,7 @@ const redPacketInfo = computed(() => {
   margin-bottom: 12px;
 
   &.is-compact {
-    margin-top: -6px;
+    margin-top: -2px;
     margin-bottom: 10px;
   }
 
@@ -171,13 +170,11 @@ const redPacketInfo = computed(() => {
       align-items: flex-end;
     }
 
-    .bubble-line {
-      flex-direction: row;
-    }
-
     .text-bubble {
       background: $bubble-self;
-      color: $text-primary;
+      color: white;
+      border-top-left-radius: 14px;
+      border-color: transparent;
       border-top-right-radius: 4px;
     }
   }
@@ -186,19 +183,16 @@ const redPacketInfo = computed(() => {
 .avatar-col {
   width: 36px;
   flex-shrink: 0;
-
-  .ai-avatar {
-    background: linear-gradient(135deg, #6366f1, #3b82f6);
-    color: #fff;
-    font-weight: 700;
-  }
 }
 
 .content-col {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
-  max-width: 70%;
+  min-width: 0;
+  max-width: min(76%, 720px);
+  overflow-wrap: anywhere;
+  @media (max-width: $mobile) { max-width: calc(100% - 56px); }
 }
 
 .sender-name {
@@ -208,13 +202,15 @@ const redPacketInfo = computed(() => {
 }
 
 .bubble-line {
+  max-width: 100%;
   display: flex;
   align-items: center;
   gap: 8px;
 }
 
 .status-flag {
-  font-size: 11.5px;
+  flex: none;
+  font-size: 12px;
   color: $text-muted;
   border: none;
   background: transparent;
@@ -231,11 +227,12 @@ const redPacketInfo = computed(() => {
 
 .text-bubble {
   background: $bubble-peer;
-  padding: 9px 13px;
-  border-radius: 12px;
+  padding: 10px 15px;
+  border: 1px solid $border-light;
+  border-radius: 14px;
   border-top-left-radius: 4px;
-  font-size: 14px;
-  line-height: 1.55;
+  font-size: 15px;
+  line-height: 1.6;
   white-space: pre-wrap;
   word-break: break-word;
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
@@ -254,13 +251,16 @@ const redPacketInfo = computed(() => {
   background: $bg-white;
 
   .chat-img {
-    max-width: 240px;
+    max-width: min(240px, 100%);
     max-height: 240px;
     display: block;
   }
 
   .img-error {
-    padding: 20px;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 14px;
     font-size: 12px;
     color: $text-muted;
   }
@@ -268,12 +268,16 @@ const redPacketInfo = computed(() => {
 
 .redpacket-card {
   width: 230px;
+  min-width: 0;
+  border: 0;
+  padding: 0;
+  text-align: left;
   border-radius: 10px;
   overflow: hidden;
-  background: linear-gradient(135deg, #fa9d3b, #f37b1d);
+  background: $bubble-redpacket;
   color: #fff;
   cursor: pointer;
-  box-shadow: 0 4px 12px rgba(243, 123, 29, 0.25);
+  box-shadow: $shadow;
   transition: transform 0.15s ease;
 
   &:hover {
@@ -291,7 +295,7 @@ const redPacketInfo = computed(() => {
     width: 34px;
     height: 40px;
     border-radius: 6px;
-    background: #ef4444;
+    background: #ac362a;
     border: 1px solid rgba(255, 255, 255, 0.45);
     color: #fde047;
     font-size: 18px;
@@ -321,7 +325,7 @@ const redPacketInfo = computed(() => {
   }
 
   .rp-footer {
-    background: rgba(255, 255, 255, 0.92);
+    background: #fff5ee;
     color: $text-secondary;
     font-size: 11px;
     padding: 5px 14px;

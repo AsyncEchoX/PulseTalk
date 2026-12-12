@@ -1,39 +1,40 @@
 <template>
-  <div class="apply-page">
-    <div class="apply-header">
-      <div>
-        <h2>好友申请通知</h2>
-        <p>查看与处理收到的好友申请，或搜索账号发送新的好友请求</p>
-      </div>
-      <div class="header-btns">
-        <el-button @click="refreshAll">刷新列表</el-button>
-        <el-button type="primary" @click="addFriendVisible = true">+ 添加好友</el-button>
-      </div>
-    </div>
-
-    <div v-loading="friendStore.loadingApplies" class="apply-list">
-      <div v-for="item in friendStore.applications" :key="`${item.userId}_${item.time}`" class="apply-card">
-        <div class="apply-left">
-          <MediaAvatar :size="46" :src="item.avatar || undefined">
-            {{ getAvatarInitial(item.nickname) }}
-          </MediaAvatar>
-          <div class="apply-info">
-            <div class="apply-name">
-              <span>{{ item.nickname || item.userId }}</span>
-              <el-tag size="small" :type="item.isReceiver === 1 ? 'primary' : 'info'">
-                {{ item.isReceiver === 1 ? '收到的申请' : '发出的申请' }}
-              </el-tag>
-              <el-tag size="small" :type="statusTagType(item.status)">
-                {{ APPLICATION_STATUS_TEXT[item.status] || `状态(${item.status})` }}
-              </el-tag>
-            </div>
-            <div class="apply-msg">附言：{{ item.msg || '请求添加好友' }}</div>
-            <div class="apply-time">更新时间：{{ item.time }}</div>
-          </div>
+  <div class="apply-page workspace-page">
+    <div class="workspace-shell">
+      <div class="page-heading">
+        <div>
+          <h1>好友申请</h1>
+          <p>处理收到的申请，查看已发出申请的进度。</p>
         </div>
+        <div class="actions">
+          <el-button :icon="Refresh" :loading="friendStore.loadingApplies" @click="refreshAll">刷新列表</el-button>
+          <el-button type="primary" :icon="Plus" @click="addFriendVisible = true">添加好友</el-button>
+        </div>
+      </div>
 
-        <div class="apply-actions">
-          <template
+      <div v-loading="friendStore.loadingApplies" class="apply-list surface">
+        <div v-for="item in friendStore.applications" :key="`${item.userId}_${item.time}`" class="apply-card">
+          <div class="apply-left">
+            <MediaAvatar :size="46" :src="item.avatar || undefined">
+              {{ getAvatarInitial(item.nickname) }}
+            </MediaAvatar>
+            <div class="apply-info">
+              <div class="apply-name">
+                <span>{{ item.nickname || item.userId }}</span>
+                <el-tag size="small" :type="item.isReceiver === 1 ? 'primary' : 'info'">
+                  {{ item.isReceiver === 1 ? '收到的申请' : '发出的申请' }}
+                </el-tag>
+                <el-tag size="small" :type="statusTagType(item.status)">
+                  {{ APPLICATION_STATUS_TEXT[item.status] || `状态(${item.status})` }}
+                </el-tag>
+              </div>
+              <div class="apply-msg">附言：{{ item.msg || '请求添加好友' }}</div>
+              <div class="apply-time">更新时间：{{ item.time?.replace('T', ' ') }}</div>
+            </div>
+          </div>
+
+          <div
+            class="apply-actions actions"
             v-if="
               item.isReceiver === 1 &&
               (item.status === FriendApplicationStatusEnum.UNREAD ||
@@ -42,14 +43,13 @@
           >
             <el-button
               v-if="item.status === FriendApplicationStatusEnum.UNREAD"
-              size="small"
+              :loading="actingId === item.userId"
               @click="markRead(item.userId)"
             >
               标为已读
             </el-button>
             <el-button
               type="success"
-              size="small"
               :loading="actingId === item.userId"
               @click="accept(item.userId)"
             >
@@ -58,31 +58,27 @@
             <el-button
               type="danger"
               plain
-              size="small"
               :loading="actingId === item.userId"
               @click="reject(item.userId)"
             >
               拒绝
             </el-button>
-          </template>
-          <span v-else class="status-done">
-            {{ APPLICATION_STATUS_TEXT[item.status] || '-' }}
-          </span>
+          </div>
         </div>
+
+        <el-empty
+          v-if="!friendStore.loadingApplies && friendStore.applications.length === 0"
+          description="暂无好友申请记录"
+          :image-size="88"
+        />
       </div>
-
-      <el-empty
-        v-if="!friendStore.loadingApplies && friendStore.applications.length === 0"
-        description="暂无好友申请记录"
-        :image-size="88"
-      />
     </div>
-
     <AddFriendDialog v-model="addFriendVisible" />
   </div>
 </template>
 
 <script setup lang="ts">
+import { Plus, Refresh } from '@element-plus/icons-vue'
 import MediaAvatar from '@/components/MediaAvatar.vue'
 import { onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
@@ -140,7 +136,7 @@ async function accept(senderId: string) {
     ElMessage.success('已同意好友申请，会话已建立')
     if (res && typeof res === 'object' && 'sessionId' in res && res.sessionId) {
       await chatStore.selectSession(res.sessionId)
-      router.push('/chat')
+      router.push({ path: '/chat', state: { openConversation: true } })
     }
   } finally {
     actingId.value = ''
@@ -161,94 +157,33 @@ async function reject(senderId: string) {
 <style scoped lang="scss">
 @use '@/assets/styles/variables.scss' as *;
 
-.apply-page {
-  flex: 1;
-  height: 100%;
-  background: $bg-chat;
-  padding: 24px 32px;
-  overflow-y: auto;
-}
-
-.apply-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  margin-bottom: 20px;
-
-  h2 {
-    margin: 0;
-    font-size: 20px;
-  }
-
-  p {
-    margin: 4px 0 0;
-    font-size: 13px;
-    color: $text-secondary;
-  }
-
-  .header-btns {
-    display: flex;
-    gap: 10px;
-  }
-}
-
-.apply-list {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  max-width: 820px;
-}
-
+.apply-list { overflow: hidden; }
+.apply-list.el-loading-parent--relative { min-height: 150px; }
 .apply-card {
-  background: $bg-white;
-  border: 1px solid $border-light;
-  border-radius: 12px;
-  padding: 16px 18px;
+  padding: 22px 24px;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 16px;
+  transition: background-color .16s;
+  &:hover { background: $bg-list-hover; }
+  & + & { border-top: 1px solid $border-light; }
 }
-
-.apply-left {
-  display: flex;
-  align-items: center;
-  gap: 14px;
-  min-width: 0;
-}
-
-.apply-info {
-  .apply-name {
-    font-size: 15px;
-    font-weight: 600;
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    flex-wrap: wrap;
-  }
-
-  .apply-msg {
-    margin-top: 4px;
-    font-size: 13px;
-    color: $text-secondary;
-  }
-
-  .apply-time {
-    margin-top: 2px;
-    font-size: 12px;
-    color: $text-muted;
-  }
-}
-
-.apply-actions {
+.apply-left { display: flex; align-items: flex-start; gap: 14px; min-width: 0; }
+.apply-name {
+  font-size: 16px;
+  font-weight: 600;
   display: flex;
   align-items: center;
   gap: 8px;
-  flex-shrink: 0;
+  flex-wrap: wrap;
 }
-
-.status-done {
-  font-size: 13px;
-  color: $text-muted;
+.apply-msg { margin-top: 6px; color: $text-secondary; }
+.apply-time { margin-top: 4px; font-size: 12px; color: $text-muted; }
+.apply-actions { flex: none; }
+@media (max-width: $mobile) {
+  .apply-card { flex-direction: column; align-items: stretch; padding: 18px 14px; }
+  .apply-actions { justify-content: flex-end; gap: 6px; }
+  .apply-actions .el-button { padding-inline: 12px; }
 }
 </style>

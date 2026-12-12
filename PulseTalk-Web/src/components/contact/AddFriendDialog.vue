@@ -3,7 +3,8 @@
     <div class="search-row">
       <el-input
         v-model="keyword"
-        placeholder="输入对方邮箱或手机号"
+        placeholder="对方邮箱或手机号"
+        :prefix-icon="Search"
         clearable
         @keyup.enter="handleSearch"
       />
@@ -50,6 +51,7 @@
 </template>
 
 <script setup lang="ts">
+import { Search } from '@element-plus/icons-vue'
 import MediaAvatar from '@/components/MediaAvatar.vue'
 import { ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
@@ -123,7 +125,8 @@ async function handleApply() {
   padding: 14px;
   border: 1px solid $border-light;
   border-radius: 10px;
-  background: #fafafa;
+  background: $bg-list-hover;
+  overflow-wrap: anywhere;
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -134,6 +137,7 @@ async function handleApply() {
   align-items: center;
   gap: 12px;
 
+  .meta { min-width: 0; }
   .name {
     font-size: 15px;
     font-weight: 600;
@@ -141,7 +145,7 @@ async function handleApply() {
 
   .sub,
   .sig {
-    font-size: 12.5px;
+    font-size: 13px;
     color: $text-secondary;
     margin-top: 2px;
   }

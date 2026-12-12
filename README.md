@@ -2,6 +2,18 @@
 
 基于 **Spring Cloud 微服务 + Netty WebSocket + Vue 3** 的分布式即时通信（IM）系统，支持单聊/群聊、红包、AI 智能助手、图片消息、离线消息同步等完整即时通讯能力。
 
+## 界面预览
+
+以下截图来自本地演示环境，点击图片可查看原图。
+
+| 桌面端 · 登录与演示账号 | 桌面端 · AI 助手对话 |
+| :---: | :---: |
+| [![登录页与演示账号选择](docs/screenshots/login.png)](docs/screenshots/login.png) | [![会话列表与脉语 AI 助手对话](docs/screenshots/assistant.png)](docs/screenshots/assistant.png) |
+
+| 移动端 · 会话列表 | 移动端 · 好友聊天 | 移动端 · 群红包 |
+| :---: | :---: | :---: |
+| [![搜索和切换会话](docs/screenshots/sessions.png)](docs/screenshots/sessions.png) | [![好友聊天与表情面板](docs/screenshots/emoji.png)](docs/screenshots/emoji.png) | [![设置群红包类型、金额和个数](docs/screenshots/packet.png)](docs/screenshots/packet.png) |
+
 ## 功能特性
 
 - **账号与鉴权**：邮箱注册/登录、JWT 双 Token（Access + Refresh）自动续期、网关统一鉴权

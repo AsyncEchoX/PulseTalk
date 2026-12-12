@@ -1,15 +1,9 @@
 <template>
-  <div class="session-panel">
+  <div class="session-panel list-panel">
     <div class="panel-header">
-      <el-input
-        v-model="keyword"
-        placeholder="搜索会话或好友"
-        clearable
-        size="default"
-        :prefix-icon="Search"
-      />
+      <h1>消息</h1>
       <el-dropdown trigger="click" @command="handleAction">
-        <el-button :icon="Plus" circle size="default" title="新建对话/群聊" />
+        <el-button :icon="Plus" type="primary" aria-label="新建对话或群聊" title="新建对话/群聊" />
         <template #dropdown>
           <el-dropdown-menu>
             <el-dropdown-item command="addFriend">添加好友</el-dropdown-item>
@@ -19,59 +13,70 @@
       </el-dropdown>
     </div>
 
-    <div v-loading="chatStore.loadingSessions" class="session-list">
-      <div
+    <div class="panel-search">
+      <el-input
+        v-model="keyword"
+        placeholder="搜索会话或好友"
+        aria-label="搜索会话或好友"
+        clearable
+        size="default"
+        :prefix-icon="Search"
+      />
+    </div>
+
+    <div v-loading="chatStore.loadingSessions" class="session-list panel-items">
+      <button
+        type="button"
         v-for="item in filteredSessions"
         :key="item.sessionId"
-        class="session-item"
+        class="session-item panel-item"
         :class="{ active: item.sessionId === chatStore.activeSessionId }"
-        @click="chatStore.selectSession(item.sessionId)"
+        :aria-pressed="item.sessionId === chatStore.activeSessionId"
+        @click="select(item.sessionId)"
       >
         <div class="avatar-box">
-          <MediaAvatar
-            :size="42"
-            :src="item.avatar || undefined"
-            :class="{
-              'ai-avatar': item.sessionType === SessionType.ROBOT,
-              'group-avatar': item.sessionType === SessionType.GROUP
-            }"
-          >
-            {{ item.sessionType === SessionType.ROBOT ? 'AI' : getAvatarInitial(item.name) }}
-          </MediaAvatar>
+          <ChatAvatar
+            :size="46"
+            :name="item.name"
+            :src="item.avatar"
+            :is-ai="item.sessionType === SessionType.ROBOT"
+            :is-group="item.sessionType === SessionType.GROUP"
+          />
           <span v-if="item.unreadCount > 0" class="unread-badge">
             {{ item.unreadCount > 99 ? '99+' : item.unreadCount }}
           </span>
         </div>
 
-        <div class="session-body">
+        <div class="item-meta">
           <div class="session-top">
-            <div class="session-title">
+            <div class="item-name">
               <span class="name">{{ item.name }}</span>
               <span v-if="item.sessionType === SessionType.ROBOT" class="tag ai">AI</span>
               <span v-else-if="item.sessionType === SessionType.GROUP" class="tag group">群</span>
             </div>
             <span class="time">{{ item.lastTimestamp ? formatShortTime(item.lastTimestamp) : '' }}</span>
           </div>
-          <div class="session-preview">{{ item.lastMessage || '暂无消息' }}</div>
+          <div class="item-preview">{{ item.lastMessage || '暂无消息' }}</div>
         </div>
-      </div>
+      </button>
 
       <div v-if="!chatStore.loadingSessions && filteredSessions.length === 0" class="empty-tip">
-        <el-empty description="暂无匹配的会话" :image-size="68" />
+        <el-empty :description="keyword ? '没有匹配的会话' : '暂无会话，点击 + 添加好友'" :image-size="68" />
       </div>
     </div>
   </div>
 </template>
 
 <script setup lang="ts">
-import MediaAvatar from '@/components/MediaAvatar.vue'
+import ChatAvatar from './ChatAvatar.vue'
 import { computed, ref } from 'vue'
 import { Plus, Search } from '@element-plus/icons-vue'
 import { useChatStore } from '@/stores/chat'
 import { SessionType } from '@/types/session'
-import { formatShortTime, getAvatarInitial } from '@/utils/format'
+import { formatShortTime } from '@/utils/format'
 
 const emit = defineEmits<{
+  select: []
   addFriend: []
   createGroup: []
 }>()
@@ -87,6 +92,11 @@ const filteredSessions = computed(() => {
   )
 })
 
+function select(id: string) {
+  emit('select')
+  chatStore.selectSession(id)
+}
+
 function handleAction(cmd: string) {
   if (cmd === 'addFriend') emit('addFriend')
   if (cmd === 'createGroup') emit('createGroup')
@@ -96,65 +106,9 @@ function handleAction(cmd: string) {
 <style scoped lang="scss">
 @use '@/assets/styles/variables.scss' as *;
 
-.session-panel {
-  width: 296px;
-  flex-shrink: 0;
-  background: $bg-list;
-  border-right: 1px solid $border-light;
-  display: flex;
-  flex-direction: column;
-  height: 100%;
-}
-
-.panel-header {
-  padding: 14px 12px;
-  border-bottom: 1px solid $border-light;
-  background: $bg-white;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.session-list {
-  flex: 1;
-  overflow-y: auto;
-  padding: 6px;
-}
-
-.session-item {
-  display: flex;
-  align-items: center;
-  gap: 11px;
-  padding: 10px 10px;
-  border-radius: 10px;
-  cursor: pointer;
-  transition: background-color 0.15s ease;
-
-  &:hover {
-    background: $bg-list-hover;
-  }
-
-  &.active {
-    background: $bg-list-active;
-  }
-}
-
 .avatar-box {
   position: relative;
-  flex-shrink: 0;
-
-  .ai-avatar {
-    background: linear-gradient(135deg, #6366f1, #3b82f6);
-    color: #fff;
-    font-weight: 700;
-  }
-
-  .group-avatar {
-    background: linear-gradient(135deg, #10b981, #059669);
-    color: #fff;
-    font-weight: 600;
-  }
-
+  flex: none;
   .unread-badge {
     position: absolute;
     top: -4px;
@@ -173,68 +127,20 @@ function handleAction(cmd: string) {
   }
 }
 
-.session-body {
-  flex: 1;
-  min-width: 0;
-}
-
 .session-top {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 6px;
 }
-
-.session-title {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  min-width: 0;
-
-  .name {
-    font-size: 14px;
-    font-weight: 600;
-    color: $text-primary;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .tag {
-    font-size: 10px;
-    padding: 1px 5px;
-    border-radius: 4px;
-    font-weight: 600;
-    flex-shrink: 0;
-
-    &.ai {
-      background: #eef2ff;
-      color: #4f46e5;
-    }
-
-    &.group {
-      background: #ecfdf5;
-      color: #059669;
-    }
-  }
+.tag {
+  font-size: 11px;
+  padding: 1px 5px;
+  border-radius: 5px;
+  flex: none;
+  &.ai { color: #6552b7; background: #eeeaff; }
+  &.group { color: #3462a3; background: #e4eeff; }
 }
-
-.time {
-  font-size: 11.5px;
-  color: $text-muted;
-  flex-shrink: 0;
-}
-
-.session-preview {
-  margin-top: 4px;
-  font-size: 12.5px;
-  color: $text-secondary;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.empty-tip {
-  padding-top: 48px;
-}
+.time { font-size: 12px; color: $text-muted; flex: none; }
+.empty-tip { padding-top: 40px; }
 </style>

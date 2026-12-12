@@ -85,8 +85,10 @@ watch(
 <style scoped lang="scss">
 @use '@/assets/styles/variables.scss' as *;
 
+.rp-detail { min-height: 140px; }
 .rp-hero {
-  background: linear-gradient(135deg, #ef4444, #f97316);
+  overflow-wrap: anywhere;
+  background: $bubble-redpacket;
   color: #fff;
   padding: 18px;
   border-radius: 10px;
@@ -148,12 +150,15 @@ watch(
       display: flex;
       align-items: center;
       gap: 8px;
-      font-size: 13.5px;
+      font-size: 14px;
+      min-width: 0;
+      span:last-child { @include truncate; }
     }
 
     .rec-amount {
       font-weight: 600;
-      color: #ea580c;
+      color: $bubble-redpacket;
+      flex: none;
     }
   }
 }

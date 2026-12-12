@@ -1,6 +1,7 @@
 <template>
   <el-dialog v-model="visible" title="发起群聊" width="440px" destroy-on-close>
-    <div v-if="normalFriends.length === 0" class="empty-wrap">
+    <div v-if="friendStore.loadingFriends" v-loading="true" class="loading-friends" />
+    <div v-else-if="normalFriends.length === 0" class="empty-wrap">
       <el-empty description="暂无可邀请的好友，请先添加好友" :image-size="60" />
     </div>
     <div v-else class="friend-select-list">
@@ -8,7 +9,7 @@
         <div v-for="f in normalFriends" :key="f.userId" class="friend-check-row">
           <el-checkbox :value="f.userId">
             <div class="friend-inline">
-              <MediaAvatar :size="28" :src="f.avatar || undefined">
+              <MediaAvatar :size="36" :src="f.avatar || undefined">
                 {{ getAvatarInitial(f.nickname) }}
               </MediaAvatar>
               <span>{{ f.nickname }}</span>
@@ -42,6 +43,7 @@ import { FriendStatusEnum } from '@/types/friend'
 import { SessionType } from '@/types/session'
 import { getAvatarInitial } from '@/utils/format'
 
+const emit = defineEmits<{ created: [] }>()
 const visible = defineModel<boolean>({ required: true })
 
 const friendStore = useFriendStore()
@@ -76,6 +78,7 @@ async function submit() {
       unreadCount: 0
     })
     await chatStore.selectSession(res.sessionId)
+    emit('created')
     ElMessage.success('群聊创建成功')
     visible.value = false
   } finally {
@@ -87,19 +90,20 @@ async function submit() {
 <style scoped lang="scss">
 @use '@/assets/styles/variables.scss' as *;
 
-.friend-select-list {
-  max-height: 300px;
-  overflow-y: auto;
-}
-
+.loading-friends { min-height: 96px; }
+.friend-select-list { max-height: min(340px, 45dvh); overflow-y: auto; }
 .friend-check-row {
-  padding: 6px 4px;
-  border-bottom: 1px solid $border-light;
+  border-radius: $radius;
+  padding: 4px 10px;
+  &:hover { background: $bg-list-hover; }
+  &:has(.is-checked) { background: $bg-list-active; }
+  .el-checkbox { width: 100%; height: 48px; }
+  :deep(.el-checkbox__label) { min-width: 0; }
 }
-
 .friend-inline {
-  display: inline-flex;
+  display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 12px;
+  > span:last-child { @include truncate; }
 }
 </style>

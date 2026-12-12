@@ -1,22 +1,30 @@
-$bg-sidebar: #22262e;
-$bg-sidebar-hover: #2f3540;
-$bg-sidebar-active: #1677ff;
-$bg-list: #f7f8fa;
-$bg-list-hover: #edf1f7;
-$bg-list-active: #e6f0ff;
-$bg-chat: #f2f4f7;
+$brand-primary: #087f70;
+$brand-success: #158454;
+$brand-warning: #aa660f;
+$brand-danger: #ca4049;
+$bg-sidebar: #113936;
+$bg-sidebar-hover: #214a46;
+$bg-sidebar-active: #17685e;
+$bg-list: #ffffff;
+$bg-list-hover: #f3f7f7;
+$bg-list-active: #e0f4ee;
+$bg-chat: #f4f7f8;
 $bg-white: #ffffff;
+$text-primary: #192f32;
+$text-secondary: #53676d;
+$text-muted: #6b7c83;
+$border-light: #e2e9eb;
+$bubble-self: $brand-primary;
+$bubble-peer: $bg-white;
+$bubble-redpacket: #ce4a38;
 
-$text-primary: #1f2329;
-$text-secondary: #646a73;
-$text-muted: #8f959e;
-$border-light: #e5e7eb;
+$radius: 10px;
+$card-radius: 16px;
+$shadow: 0 4px 18px rgba(26, 62, 57, .045), 0 1px 3px rgba(26, 62, 57, .03);
+$mobile: 740px;
 
-$brand-primary: #1677ff;
-$brand-success: #07c160;
-$brand-danger: #f53f3f;
-$brand-warning: #ff7d00;
-
-$bubble-self: #d9ebff;
-$bubble-peer: #ffffff;
-$bubble-redpacket: #fa9d3b;
+@mixin truncate {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

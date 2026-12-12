@@ -2,26 +2,13 @@
   <div class="main-layout">
     <aside class="nav-rail">
       <div class="nav-top">
-        <div
-          class="self-avatar-wrap"
-          :title="`${userStore.userInfo?.nickname || '我'} (${wsStatusText})`"
-          @click="router.push('/settings')"
-        >
-          <MediaAvatar
-            :size="42"
-            :src="userStore.userInfo?.avatar || undefined"
-            class="self-avatar"
-          >
-            {{ getAvatarInitial(userStore.userInfo?.nickname) }}
-          </MediaAvatar>
-          <span class="ws-dot" :class="ws.status.value" />
-        </div>
-
-        <nav class="nav-items">
+        <img class="rail-mark" src="/pulse.svg" alt="脉语 PulseTalk" />
+        <nav class="nav-items" aria-label="主导航">
           <button
             type="button"
             class="nav-btn"
             :class="{ active: route.path.startsWith('/chat') }"
+            :aria-current="route.path === '/chat' ? 'page' : undefined"
             title="消息"
             @click="router.push('/chat')"
           >
@@ -39,6 +26,7 @@
             type="button"
             class="nav-btn"
             :class="{ active: route.path.startsWith('/contact') }"
+            :aria-current="route.path === '/contact' ? 'page' : undefined"
             title="联系人"
             @click="router.push('/contact')"
           >
@@ -50,6 +38,7 @@
             type="button"
             class="nav-btn"
             :class="{ active: route.path.startsWith('/apply') }"
+            :aria-current="route.path === '/apply' ? 'page' : undefined"
             title="好友申请"
             @click="router.push('/apply')"
           >
@@ -67,6 +56,7 @@
             type="button"
             class="nav-btn"
             :class="{ active: route.path.startsWith('/settings') }"
+            :aria-current="route.path === '/settings' ? 'page' : undefined"
             title="设置"
             @click="router.push('/settings')"
           >
@@ -77,6 +67,21 @@
       </div>
 
       <div class="nav-bottom">
+        <button
+          type="button"
+          class="self-avatar-wrap"
+          :title="`${userStore.userInfo?.nickname || '我'} (${wsStatusText})`"
+          @click="router.push('/settings')"
+        >
+          <MediaAvatar
+            :size="42"
+            :src="userStore.userInfo?.avatar || undefined"
+            class="self-avatar"
+          >
+            {{ getAvatarInitial(userStore.userInfo?.nickname) }}
+          </MediaAvatar>
+          <span class="ws-dot" :class="ws.status.value" />
+        </button>
         <button
           type="button"
           class="nav-btn logout-btn"
@@ -162,120 +167,93 @@ async function handleLogout() {
 <style scoped lang="scss">
 @use '@/assets/styles/variables.scss' as *;
 
-.main-layout {
-  width: 100vw;
-  height: 100vh;
+.main-layout, .main-stage {
   display: flex;
+  height: 100%;
   overflow: hidden;
-  background: $bg-chat;
 }
-
+.main-stage { flex: 1; min-width: 0; min-height: 0; }
+.nav-rail, .nav-top, .nav-bottom, .nav-items, .nav-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
 .nav-rail {
-  width: 68px;
-  flex-shrink: 0;
+  width: 82px;
+  flex: none;
   background: $bg-sidebar;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
   justify-content: space-between;
-  padding: 18px 0 16px;
-  user-select: none;
+  padding: 18px 0 14px;
+  overflow: auto;
+  gap: 14px;
+  :focus-visible { outline-color: #9df2dc; }
 }
-
-.nav-top {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 24px;
-  width: 100%;
-}
-
+.rail-mark { width: 40px; height: 40px; filter: brightness(1.2); }
+.nav-top { gap: 32px; }
+.nav-items, .nav-bottom { gap: 10px; }
 .self-avatar-wrap {
+  background: none;
+  padding: 0;
+  border-radius: 50%;
+  border: 0;
   position: relative;
-  cursor: pointer;
-
-  .self-avatar {
-    background: $brand-primary;
-    color: #fff;
-    font-weight: 600;
-    border: 2px solid rgba(255, 255, 255, 0.2);
-  }
-
   .ws-dot {
     position: absolute;
     right: 0;
     bottom: 0;
-    width: 11px;
-    height: 11px;
+    width: 13px;
+    height: 13px;
     border-radius: 50%;
     border: 2px solid $bg-sidebar;
-    background: #9ca3af;
-
-    &.connected {
-      background: $brand-success;
-    }
-
-    &.connecting,
-    &.reconnecting {
-      background: $brand-warning;
-    }
-
-    &.disconnected {
-      background: $brand-danger;
-    }
+    background: #ffa397;
+    &.connected { background: #4ee8ae; }
+    &.connecting, &.reconnecting { background: #ffc04d; }
   }
+  &:hover { box-shadow: 0 0 0 3px $bg-sidebar-active; }
 }
-
-.nav-items,
-.nav-bottom {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 10px;
-  width: 100%;
-}
-
 .nav-btn {
-  width: 52px;
-  height: 52px;
+  width: 58px;
+  height: 60px;
   border: none;
-  border-radius: 12px;
+  border-radius: 14px;
   background: transparent;
-  color: #9ca3af;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
+  color: #bfd4d1;
   justify-content: center;
-  gap: 3px;
-  cursor: pointer;
-  transition: all 0.16s ease;
-
-  span {
-    font-size: 11px;
-    line-height: 1;
-  }
-
-  &:hover {
-    background: $bg-sidebar-hover;
-    color: #e5e7eb;
-  }
-
-  &.active {
-    background: $bg-sidebar-active;
-    color: #ffffff;
-  }
-
-  &.logout-btn:hover {
-    color: #fca5a5;
-  }
+  gap: 5px;
+  font-size: 12px;
+  line-height: 1.25;
+  .el-badge { display: flex; }
+  &:hover { background: $bg-sidebar-hover; color: white; }
+  &.active { background: $bg-sidebar-active; color: white; }
+  &.logout-btn:hover { color: #ffa397; }
 }
-
-.main-stage {
-  flex: 1;
-  min-width: 0;
-  height: 100%;
-  display: flex;
-  overflow: hidden;
-  background: $bg-white;
+@media (max-width: $mobile) {
+  .main-layout { flex-direction: column-reverse; }
+  .nav-rail {
+    width: 100%;
+    flex-direction: row;
+    gap: 0;
+    padding: 4px 4px calc(4px + env(safe-area-inset-bottom));
+    background: white;
+    border-top: 1px solid $border-light;
+  }
+  .rail-mark, .self-avatar-wrap { display: none; }
+  .nav-top, .nav-items, .nav-bottom { display: contents; }
+  .nav-rail :focus-visible { outline-color: $brand-primary; outline-offset: -3px; }
+  .nav-btn {
+    flex: 1;
+    height: 52px;
+    gap: 3px;
+    color: $text-secondary;
+    &:hover { background: $bg-list-hover; color: $text-primary; }
+    &.active { background: transparent; color: $brand-primary; font-weight: 700; }
+    &.logout-btn:hover { color: $brand-danger; }
+  }
+  .main-layout:has(.chat-page.show-detail) .nav-rail { display: none; }
+}
+@media (min-width: 741px) and (max-height: 535px) {
+  .rail-mark { display: none; }
+  .nav-rail, .nav-items, .nav-bottom { gap: 4px; }
+  .nav-btn { height: 48px; }
 }
 </style>

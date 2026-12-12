@@ -1,10 +1,21 @@
 <template>
   <div class="input-container">
+    <textarea
+      v-model="draft"
+      aria-label="消息内容"
+      class="msg-textarea"
+      :placeholder="placeholder"
+      @keydown="handleKeydown"
+    />
+
     <div class="toolbar">
       <el-popover placement="top-start" :width="260" trigger="click">
         <template #reference>
           <button type="button" class="tool-btn" title="发送表情">
-            <span>😊</span>
+            <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="9.5" />
+              <path d="M8.5 10v.5m7-.5v.5M8 14q4 5 8 0" />
+            </svg>
           </button>
         </template>
         <div class="emoji-grid">
@@ -20,8 +31,9 @@
         </div>
       </el-popover>
 
-      <button type="button" class="tool-btn" title="发送图片" @click="triggerFileInput">
-        <el-icon :size="18"><Picture /></el-icon>
+      <button type="button" class="tool-btn" title="发送图片" :disabled="uploadingImage" @click="triggerFileInput">
+        <el-icon v-if="uploadingImage" class="is-loading" :size="20"><Loading /></el-icon>
+        <el-icon v-else :size="20"><Picture /></el-icon>
       </button>
       <input
         ref="fileInputRef"
@@ -38,23 +50,14 @@
         title="发红包"
         @click="emit('openRedPacket')"
       >
-        <el-icon :size="18"><Present /></el-icon>
+        <el-icon :size="20"><Present /></el-icon>
       </button>
 
       <span v-if="!wsConnected" class="ws-warn">
-        实时连接未就绪，发送消息可能失败
+        连接未就绪，可能发送失败
       </span>
-    </div>
 
-    <textarea
-      v-model="draft"
-      class="msg-textarea"
-      :placeholder="placeholder"
-      @keydown="handleKeydown"
-    />
-
-    <div class="action-bar">
-      <span class="shortcut-hint">Enter 发送 · Shift + Enter 换行</span>
+      <span v-else class="shortcut-hint">Enter 发送 · Shift + Enter 换行</span>
       <el-button
         type="primary"
         size="default"
@@ -62,7 +65,7 @@
         :disabled="!draft.trim() || sending"
         @click="submit"
       >
-        发送
+        发送 <el-icon class="el-icon--right"><Promotion /></el-icon>
       </el-button>
     </div>
   </div>
@@ -71,7 +74,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { ElMessage } from 'element-plus'
-import { Picture, Present } from '@element-plus/icons-vue'
+import { Loading, Picture, Present, Promotion } from '@element-plus/icons-vue'
 
 const props = defineProps<{
   isAiSession: boolean
@@ -96,7 +99,7 @@ const sending = ref(false)
 const fileInputRef = ref<HTMLInputElement>()
 
 const placeholder = computed(() =>
-  props.isAiSession ? '向脉语 AI 助手提问，Enter 发送...' : '输入消息内容，Enter 发送...'
+  props.isAiSession ? '向脉语 AI 助手提问…' : '输入消息内容…'
 )
 
 function appendEmoji(emoji: string) {
@@ -104,7 +107,7 @@ function appendEmoji(emoji: string) {
 }
 
 function handleKeydown(e: KeyboardEvent) {
-  if (e.key === 'Enter' && !e.shiftKey) {
+  if (!e.isComposing && e.key === 'Enter' && !e.shiftKey) {
     e.preventDefault()
     submit()
   }
@@ -146,91 +149,56 @@ function handleFileSelected(e: Event) {
 @use '@/assets/styles/variables.scss' as *;
 
 .input-container {
-  border-top: 1px solid $border-light;
   background: $bg-white;
-  padding: 10px 16px 12px;
-  display: flex;
-  flex-direction: column;
-  height: 158px;
-  flex-shrink: 0;
+  padding: 14px;
+  margin: 0 var(--gutter) max(var(--gutter), env(safe-area-inset-bottom));
+  border-radius: $card-radius;
+  border: 1px solid #d7e2e2;
+  box-shadow: $shadow;
+  transition: border-color .16s, box-shadow .16s;
+  &:focus-within { border-color: $brand-primary; box-shadow: 0 0 0 3px rgba($brand-primary, .08); }
 }
-
-.toolbar {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-bottom: 6px;
-}
-
-.tool-btn {
-  width: 30px;
-  height: 30px;
-  border: none;
-  background: transparent;
-  border-radius: 6px;
-  color: $text-secondary;
-  cursor: pointer;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  transition: background-color 0.15s ease;
-
-  &:hover {
-    background: $bg-list-hover;
-    color: $brand-primary;
-  }
-}
-
-.hidden-file {
-  display: none;
-}
-
-.ws-warn {
-  margin-left: auto;
-  font-size: 12px;
-  color: $brand-warning;
-}
-
-.emoji-grid {
-  display: grid;
-  grid-template-columns: repeat(6, 1fr);
-  gap: 6px;
-}
-
-.emoji-item {
-  border: none;
-  background: transparent;
-  font-size: 20px;
-  padding: 4px;
-  border-radius: 6px;
-  cursor: pointer;
-
-  &:hover {
-    background: $bg-list-hover;
-  }
-}
-
 .msg-textarea {
-  flex: 1;
-  border: none;
+  display: block;
+  width: 100%;
+  height: clamp(52px, 8vh, 100px);
+  border: 0;
   outline: none;
   resize: none;
-  font-size: 14px;
-  line-height: 1.5;
+  padding: 0 5px;
+  font-size: 15px;
   color: $text-primary;
-  font-family: inherit;
-  background: transparent;
+  &::placeholder { color: $text-muted; }
 }
-
-.action-bar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  margin-top: 6px;
+.toolbar { display: flex; align-items: center; gap: 4px; margin-top: 6px; }
+.tool-btn, .emoji-item {
+  width: 34px;
+  height: 34px;
+  border: none;
+  background: none;
+  border-radius: 8px;
+  color: $text-secondary;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  &:hover { background: $bg-list-active; color: $brand-primary; }
 }
-
-.shortcut-hint {
-  font-size: 12px;
-  color: $text-muted;
+.hidden-file { display: none; }
+.emoji-grid { display: grid; grid-template-columns: repeat(6, 1fr); gap: 4px; }
+.emoji-item { font-size: 20px; }
+.shortcut-hint, .ws-warn { margin: 0 10px 0 auto; font-size: 12px; color: $text-muted; }
+.ws-warn { color: $brand-warning; }
+.toolbar .el-button { margin-left: auto; }
+.shortcut-hint + .el-button, .ws-warn + .el-button { margin-left: 0; }
+@media (max-width: 900px) {
+  .shortcut-hint { display: none; }
+  .shortcut-hint + .el-button { margin-left: auto; }
+}
+@media (max-width: $mobile), (max-height: 540px) {
+  .input-container { padding: 8px; border-radius: 12px; }
+  .msg-textarea { height: 42px; font-size: 16px; }
+  .toolbar { gap: 1px; margin-top: 0; }
+  .ws-warn { margin-right: 4px; line-height: 1.3; }
+  .el-button { padding: 0 10px; }
 }
 </style>

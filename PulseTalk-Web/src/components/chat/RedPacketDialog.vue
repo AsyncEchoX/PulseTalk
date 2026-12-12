@@ -27,6 +27,7 @@
         <el-input
           v-model="form.redPacketWrapperText"
           maxlength="30"
+          show-word-limit
           placeholder="恭喜发财，大吉大利"
         />
       </el-form-item>

@@ -1,11 +1,16 @@
 <template>
-  <div class="settings-page">
-    <div class="settings-shell">
-      <h2>账号与连接设置</h2>
+  <div class="settings-page workspace-page">
+    <div class="workspace-shell">
+      <header class="page-heading">
+        <div>
+          <h1>设置</h1>
+          <p>管理个人资料与实时连接。</p>
+        </div>
+      </header>
 
-      <el-card shadow="never" class="setting-card">
+      <el-card shadow="never" class="setting-card surface">
         <template #header>
-          <div class="card-title">个人资料</div>
+          <div class="card-title"><el-icon><User /></el-icon>个人资料</div>
         </template>
 
         <div class="profile-row">
@@ -18,7 +23,7 @@
             <div class="uid">用户 ID：{{ userStore.userId }}</div>
           </div>
           <div class="avatar-upload">
-            <el-button :loading="uploading" @click="triggerUpload">更换头像 (MinIO)</el-button>
+            <el-button :icon="Camera" :loading="uploading" @click="triggerUpload">更换头像</el-button>
             <input
               ref="avatarInputRef"
               type="file"
@@ -30,15 +35,15 @@
         </div>
       </el-card>
 
-      <el-card shadow="never" class="setting-card">
+      <el-card shadow="never" class="setting-card surface">
         <template #header>
-          <div class="card-title">WebSocket 实时通信状态</div>
+          <div class="card-title"><el-icon><Connection /></el-icon>实时连接</div>
         </template>
 
-        <el-descriptions :column="1" border>
+        <el-descriptions :column="1" border class="info-table">
           <el-descriptions-item label="连接状态">
             <el-tag :type="wsStore.isConnected ? 'success' : 'warning'">
-              {{ wsStore.status }}
+              {{ statusLabels[wsStore.status] }}
             </el-tag>
           </el-descriptions-item>
           <el-descriptions-item label="当前地址">
@@ -49,8 +54,8 @@
           </el-descriptions-item>
         </el-descriptions>
 
-        <div class="ws-actions">
-          <el-button type="primary" plain :loading="reconnecting" @click="reconnectWs">
+        <div class="ws-actions actions">
+          <el-button type="primary" plain :icon="Refresh" :loading="reconnecting" @click="reconnectWs">
             刷新路由并重连 WebSocket
           </el-button>
           <el-button type="danger" plain @click="handleLogout">退出登录</el-button>
@@ -61,6 +66,7 @@
 </template>
 
 <script setup lang="ts">
+import { Camera, Connection, Refresh, User } from '@element-plus/icons-vue'
 import MediaAvatar from '@/components/MediaAvatar.vue'
 import { ref } from 'vue'
 import { useRouter } from 'vue-router'
@@ -72,6 +78,12 @@ import { useUserStore } from '@/stores/user'
 import { useWebSocketStore } from '@/stores/websocket'
 import { getAvatarInitial } from '@/utils/format'
 
+const statusLabels = {
+  connected: '已连接',
+  connecting: '连接中',
+  reconnecting: '正在重连',
+  disconnected: '未连接'
+}
 const router = useRouter()
 const userStore = useUserStore()
 const wsStore = useWebSocketStore()
@@ -129,66 +141,34 @@ async function handleLogout() {
 <style scoped lang="scss">
 @use '@/assets/styles/variables.scss' as *;
 
-.settings-page {
-  flex: 1;
-  height: 100%;
-  background: $bg-chat;
-  padding: 24px 32px;
-  overflow-y: auto;
-}
-
-.settings-shell {
-  max-width: 720px;
-
-  h2 {
-    margin: 0 0 18px;
-    font-size: 20px;
-  }
-}
-
 .setting-card {
-  margin-bottom: 18px;
-  border-radius: 12px;
-
-  .card-title {
-    font-weight: 600;
-  }
+  margin-bottom: 20px;
+  --el-card-padding: clamp(16px, 3vw, 24px);
 }
-
+.card-title {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-weight: 600;
+  font-size: 17px;
+  .el-icon { color: $brand-primary; font-size: 21px; }
+}
 .profile-row {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 16px;
-
-  .profile-meta {
-    flex: 1;
-
-    .name {
-      font-size: 17px;
-      font-weight: 600;
-    }
-
-    .email {
-      margin-top: 3px;
-      font-size: 13px;
-      color: $text-secondary;
-    }
-
-    .uid {
-      margin-top: 2px;
-      font-size: 12px;
-      color: $text-muted;
-    }
-  }
 }
-
-.hidden-file {
-  display: none;
+.profile-meta {
+  flex: 1;
+  min-width: 145px;
+  .name { font-size: 19px; font-weight: 600; }
+  .email { margin-top: 3px; color: $text-secondary; }
+  .uid { margin-top: 2px; font-size: 13px; color: $text-muted; }
 }
-
-.ws-actions {
-  margin-top: 16px;
-  display: flex;
-  gap: 10px;
+.hidden-file { display: none; }
+.ws-actions { margin-top: 20px; justify-content: space-between; }
+@media (max-width: 520px) {
+  .ws-actions .el-button, .avatar-upload, .avatar-upload .el-button { width: 100%; }
 }
 </style>

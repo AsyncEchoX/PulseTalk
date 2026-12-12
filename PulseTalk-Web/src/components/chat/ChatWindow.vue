@@ -1,21 +1,19 @@
 <template>
-  <div class="chat-window">
+  <div class="chat-window detail-pane">
     <template v-if="session">
       <header class="chat-header">
         <div class="header-left">
-          <MediaAvatar
-            :size="36"
-            :src="session.avatar || undefined"
-            :class="{
-              'ai-avatar': session.sessionType === SessionType.ROBOT,
-              'group-avatar': session.sessionType === SessionType.GROUP
-            }"
-          >
-            {{ session.sessionType === SessionType.ROBOT ? 'AI' : getAvatarInitial(session.name) }}
-          </MediaAvatar>
-          <div>
+          <el-button class="back-btn" :icon="ArrowLeft" aria-label="返回会话列表" text circle @click="emit('back')" />
+          <ChatAvatar
+            :size="42"
+            :name="session.name"
+            :src="session.avatar"
+            :is-ai="session.sessionType === SessionType.ROBOT"
+            :is-group="session.sessionType === SessionType.GROUP"
+          />
+          <div class="header-meta">
             <div class="header-title">
-              {{ session.name }}
+              <span :title="session.name">{{ session.name }}</span>
               <el-tag v-if="session.sessionType === SessionType.ROBOT" size="small" type="primary">
                 智能助手
               </el-tag>
@@ -25,7 +23,7 @@
             </div>
             <div class="header-sub">
               <span class="ws-indicator" :class="wsStore.status">
-                {{ wsStore.isConnected ? '实时通道已连接' : '实时通道重连中/未连接' }}
+                {{ wsStore.isConnected ? '实时连接正常' : wsStore.status === 'disconnected' ? '未连接' : '连接中…' }}
               </span>
               <span v-if="session.signature"> · {{ session.signature }}</span>
             </div>
@@ -35,12 +33,12 @@
         <div class="header-actions">
           <el-button
             v-if="session.sessionType !== SessionType.ROBOT"
-            size="small"
+            :icon="MagicStick"
             plain
             :loading="summarizing"
             @click="handleSummary"
           >
-            AI 总结记录
+            AI 总结
           </el-button>
         </div>
       </header>
@@ -56,23 +54,26 @@
           <el-empty description="暂无聊天记录，发一条消息吧" :image-size="76" />
         </div>
 
-        <MessageBubble
-          v-for="(msg, idx) in messages"
-          :key="msg.localKey"
-          :message="msg"
-          :is-self="msg.senderId === userStore.userId"
-          :compact="isCompact(idx)"
-          :show-time-divider="shouldShowTimeDivider(messages[idx - 1]?.timestamp, msg.timestamp)"
-          :show-sender-name="session.sessionType === SessionType.GROUP && msg.senderId !== userStore.userId"
-          :sender-name="resolveSenderName(msg.senderId, msg.nickname)"
-          :sender-avatar="resolveSenderAvatar(msg.senderId, msg.avatar)"
-          @retry="retryMessage"
-          @open-red-packet="openRedPacketDetail"
-        />
+        <div ref="messageListRef">
+          <MessageBubble
+            v-for="(msg, idx) in messages"
+            :key="msg.localKey"
+            :message="msg"
+            :is-self="msg.senderId === userStore.userId"
+            :compact="isCompact(idx)"
+            :show-time-divider="shouldShowTimeDivider(messages[idx - 1]?.timestamp, msg.timestamp)"
+            :show-sender-name="session.sessionType === SessionType.GROUP && msg.senderId !== userStore.userId"
+            :sender-name="resolveSenderName(msg.senderId, msg.nickname)"
+            :sender-avatar="resolveSenderAvatar(msg.senderId, msg.avatar)"
+            @retry="retryMessage"
+            @open-red-packet="openRedPacketDetail"
+          />
+        </div>
       </div>
 
       <MessageInput
         :is-ai-session="session.sessionType === SessionType.ROBOT"
+        :uploading-image="uploadingImage"
         :ws-connected="wsStore.isConnected"
         @send-text="handleSendText"
         @send-image="handleSendImage"
@@ -90,14 +91,20 @@
       />
     </template>
 
-    <div v-else class="no-session">
-      <el-empty description="选择一个会话开始实时聊天" :image-size="110" />
+    <div v-else v-loading="chatStore.loadingSessions" class="no-session">
+      <template v-if="!chatStore.loadingSessions">
+        <img src="/pulse.svg" alt="" width="66" height="66" />
+        <h2>脉语 PulseTalk</h2>
+        <span>选择一个会话开始聊天</span>
+        <el-button class="back-btn" @click="emit('back')">返回会话列表</el-button>
+      </template>
     </div>
   </div>
 </template>
 
 <script setup lang="ts">
-import MediaAvatar from '@/components/MediaAvatar.vue'
+import ChatAvatar from './ChatAvatar.vue'
+import { ArrowLeft, MagicStick } from '@element-plus/icons-vue'
 import { nextTick, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import MessageBubble from '@/components/chat/MessageBubble.vue'
@@ -110,8 +117,10 @@ import { useUserStore } from '@/stores/user'
 import { useWebSocketStore } from '@/stores/websocket'
 import type { RedPacketBody } from '@/types/redPacket'
 import { SessionType } from '@/types/session'
-import { getAvatarInitial, shouldShowTimeDivider } from '@/utils/format'
+import { shouldShowTimeDivider } from '@/utils/format'
 
+const emit = defineEmits<{ back: [] }>()
+const uploadingImage = ref(false)
 const userStore = useUserStore()
 const wsStore = useWebSocketStore()
 const chatStore = useChatStore()
@@ -128,6 +137,7 @@ const {
   loadMore
 } = useMessage()
 
+const messageListRef = ref<HTMLElement>()
 const msgScrollRef = ref<HTMLElement>()
 const summarizing = ref(false)
 const rpSendVisible = ref(false)
@@ -150,6 +160,25 @@ watch(
   },
   { flush: 'post' }
 )
+
+// 图片加载或移动端切换面板会改变高度。仅在用户位于底部时跟随最新消息。
+watch(msgScrollRef, (el, _, onCleanup) => {
+  if (!el) return
+  let pinned = true
+  const updatePosition = () => {
+    pinned = el.scrollHeight - el.clientHeight - el.scrollTop < 48
+  }
+  const observer = new ResizeObserver(() => {
+    if (pinned && el.clientHeight) scrollToBottom()
+  })
+  observer.observe(el)
+  if (messageListRef.value) observer.observe(messageListRef.value)
+  el.addEventListener('scroll', updatePosition)
+  onCleanup(() => {
+    observer.disconnect()
+    el.removeEventListener('scroll', updatePosition)
+  })
+})
 
 function isCompact(idx: number): boolean {
   if (idx <= 0) return false
@@ -187,6 +216,7 @@ function handleSendText(text: string) {
 
 async function handleSendImage(file: File) {
   if (!session.value) return
+  uploadingImage.value = true
   try {
     const ok = await sendImage(session.value, file)
     if (!ok) {
@@ -194,6 +224,8 @@ async function handleSendImage(file: File) {
     }
   } catch (err) {
     ElMessage.error(err instanceof Error ? err.message : '图片上传失败')
+  } finally {
+    uploadingImage.value = false
   }
 }
 
@@ -244,85 +276,74 @@ async function handleSummary() {
 .chat-window {
   flex: 1;
   min-width: 0;
-  height: 100%;
   display: flex;
   flex-direction: column;
   background: $bg-chat;
+  --gutter: clamp(18px, 2.5vw, 42px);
 }
-
 .chat-header {
-  height: 62px;
-  padding: 0 20px;
+  min-height: 76px;
+  padding: 0 var(--gutter);
   background: $bg-white;
   border-bottom: 1px solid $border-light;
+  justify-content: space-between;
+  flex: none;
+}
+.chat-header, .header-left, .header-title {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  flex-shrink: 0;
-
-  .header-left {
-    display: flex;
-    align-items: center;
-    gap: 12px;
-    min-width: 0;
-  }
-
-  .ai-avatar {
-    background: linear-gradient(135deg, #6366f1, #3b82f6);
-    color: #fff;
-    font-weight: 700;
-  }
-
-  .group-avatar {
-    background: linear-gradient(135deg, #10b981, #059669);
-    color: #fff;
-  }
-
-  .header-title {
-    font-size: 15.5px;
-    font-weight: 600;
-    color: $text-primary;
-    display: flex;
-    align-items: center;
-    gap: 8px;
-  }
-
-  .header-sub {
-    font-size: 12px;
-    color: $text-muted;
-    margin-top: 2px;
-
-    .ws-indicator.connected {
-      color: $brand-success;
-    }
-
-    .ws-indicator.disconnected,
-    .ws-indicator.reconnecting {
-      color: $brand-warning;
-    }
-  }
+  gap: 12px;
+  min-width: 0;
 }
-
+.header-meta { min-width: 0; }
+.header-title {
+  font-size: 17px;
+  font-weight: 600;
+  gap: 8px;
+  > span:first-child { @include truncate; }
+}
+.header-sub {
+  @include truncate;
+  color: $text-muted;
+  font-size: 12px;
+  margin-top: 2px;
+}
+.ws-indicator {
+  &::before {
+    content: '';
+    display: inline-block;
+    border-radius: 50%;
+    width: 7px;
+    height: 7px;
+    margin: 0 6px 1px 0;
+    background: $brand-warning;
+  }
+  &.connected::before { background: #1bb583; }
+  &.disconnected::before { background: $brand-danger; }
+}
 .message-viewport {
   flex: 1;
   overflow-y: auto;
-  padding: 16px 20px;
+  overscroll-behavior: contain;
+  padding: 14px var(--gutter) 8px;
 }
-
-.load-more-wrap {
-  text-align: center;
-  margin-bottom: 10px;
-}
-
-.empty-messages {
-  padding-top: 80px;
-}
-
-.no-session {
-  flex: 1;
+.load-more-wrap { text-align: center; margin: 0 0 12px; }
+.empty-messages, .no-session {
   display: flex;
+  flex-direction: column;
   align-items: center;
   justify-content: center;
-  background: $bg-chat;
+  color: $text-muted;
+  gap: 10px;
+  h2 { margin: 0; color: $text-primary; font-size: 20px; }
+}
+.no-session { flex: 1; }
+.empty-messages { min-height: 80%; }
+@media (max-width: $mobile) {
+  .chat-window { --gutter: 12px; }
+  .chat-header { min-height: 64px; padding-left: 4px; gap: 6px; }
+  .header-title { font-size: 15px; }
+  .header-left { gap: 7px; }
+  .header-actions .el-button { padding-inline: 8px; font-size: 13px; }
 }
 </style>
