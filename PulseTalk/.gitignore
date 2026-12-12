@@ -1,0 +1,10 @@
+target/
+*.jar
+*.war
+*.log
+logs/
+docker-data/
+.env.local
+.local-pids.json
+.idea/
+*.iml

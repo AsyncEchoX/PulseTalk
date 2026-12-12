@@ -1,0 +1,33 @@
+spring:
+  datasource:
+    driver-class-name: com.mysql.cj.jdbc.Driver
+    url: jdbc:mysql://120.24.145.229:49152/PulseTalk?useUnicode=true&characterEncoding=UTF-8&serverTimezone=Asia/Shanghai
+    username: root
+    password: gK3T9n%q2M@j7Z4
+  data:
+    redis:
+      database: 2
+      host: 120.24.145.229
+      port: 59000
+      password: e65K4t8w2
+      timeout: 30000
+  kafka:
+    bootstrap-servers: 120.24.145.229:9092
+    producer:
+      key-serializer: org.apache.kafka.common.serialization.StringSerializer
+      value-serializer: org.apache.kafka.common.serialization.StringSerializer
+      acks: all
+      retries: 3
+    consumer:
+      group-id: pulse-talk-push-group
+      auto-offset-reset: earliest
+      key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      value-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      enable-auto-commit: true
+      auto-commit-interval: 1000
+  cloud:
+    nacos:
+      discovery:
+        server-addr: 120.24.145.229:18375
+        ip: 120.24.145.229
+        port: 9101

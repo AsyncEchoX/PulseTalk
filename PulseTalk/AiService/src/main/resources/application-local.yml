@@ -1,0 +1,65 @@
+spring:
+  datasource:
+    driver-class-name: com.mysql.cj.jdbc.Driver
+    url: jdbc:mysql://${MYSQL_HOST:127.0.0.1}:${MYSQL_PORT:3307}/${MYSQL_DATABASE:PulseTalk}?useUnicode=true&characterEncoding=UTF-8&serverTimezone=Asia/Shanghai&useSSL=false&allowPublicKeyRetrieval=true
+    username: ${MYSQL_USER:root}
+    password: ${MYSQL_PASSWORD:}
+  data:
+    redis:
+      host: ${REDIS_HOST:127.0.0.1}
+      port: ${REDIS_PORT:16379}
+      password: ${REDIS_PASSWORD:}
+      ttl: 3600
+      timeout: 30000
+  mail:
+    host: ${MAIL_HOST:smtp.qq.com}
+    port: ${MAIL_PORT:587}
+    username: ${MAIL_USERNAME:}
+    password: ${MAIL_PASSWORD:}
+    properties:
+      mail:
+        smtp:
+          auth: true
+          starttls:
+            enable: true
+  cloud:
+    nacos:
+      discovery:
+        server-addr: ${NACOS_SERVER_ADDR:127.0.0.1:8848}
+        ip: ${LOCAL_SERVICE_IP:127.0.0.1}
+
+langchain4j:
+  community:
+    dashscope:
+      chat-model:
+        model-name: qwen-max
+        api-key: ${QWEN_API_KEY:}
+      streaming-chat-model:
+        model-name: qwen-max
+        api-key: ${QWEN_API_KEY:}
+      embedding-model:
+        model-name: text-embedding-v4
+        api-key: ${QWEN_API_KEY:}
+
+bigmodel:
+  api-key: ${BIGMODEL_API_KEY:}
+  mcp:
+    enabled: ${BIGMODEL_MCP_ENABLED:false}
+
+pgvector:
+  database: ${PGVECTOR_DATABASE:dp}
+  host: ${PGVECTOR_HOST:127.0.0.1}
+  port: ${PGVECTOR_PORT:54328}
+  user: ${PGVECTOR_USER:root}
+  password: ${PGVECTOR_PASSWORD:}
+  table: dp_embedding
+
+rag:
+  docs-path: ${RAG_DOCS_PATH:AiService/src/main/resources/docs}
+
+# 本地环境未配置可用的 SMTP 凭据，且邮件并非 AI 服务主链路依赖，
+# 关闭 mail 健康检查避免 /actuator/health 因辅助能力误报 DOWN。
+management:
+  health:
+    mail:
+      enabled: false

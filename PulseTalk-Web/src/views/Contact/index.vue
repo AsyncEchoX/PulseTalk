@@ -1,0 +1,308 @@
+<template>
+  <div class="contact-page">
+    <div class="contact-list-panel">
+      <div class="panel-header">
+        <el-input
+          v-model="searchKey"
+          placeholder="筛选好友"
+          clearable
+          :prefix-icon="Search"
+          @input="handleFilter"
+        />
+        <el-button :icon="UserFilled" title="添加好友" @click="addFriendVisible = true">
+          添加
+        </el-button>
+      </div>
+
+      <div class="sub-actions">
+        <el-button link type="primary" @click="createGroupVisible = true">+ 发起群聊</el-button>
+        <el-button link type="info" @click="friendStore.fetchFriends()">刷新列表</el-button>
+      </div>
+
+      <div v-loading="friendStore.loadingFriends" class="friend-list">
+        <div
+          v-for="item in friendStore.friends"
+          :key="item.userId"
+          class="friend-item"
+          :class="{ active: selectedId === item.userId }"
+          @click="selectFriend(item.userId)"
+        >
+          <MediaAvatar :size="40" :src="item.avatar || undefined">
+            {{ getAvatarInitial(item.nickname) }}
+          </MediaAvatar>
+          <div class="friend-meta">
+            <div class="friend-name">
+              <span>{{ item.nickname }}</span>
+              <el-tag v-if="item.status === FriendStatusEnum.BLOCKED" size="small" type="danger">
+                已拉黑
+              </el-tag>
+            </div>
+            <div class="friend-sig">{{ item.signature || '暂无个性签名' }}</div>
+          </div>
+        </div>
+
+        <div v-if="!friendStore.loadingFriends && friendStore.friends.length === 0" class="empty-tip">
+          <el-empty description="暂无好友，点击右上角添加好友" :image-size="68" />
+        </div>
+      </div>
+    </div>
+
+    <div class="detail-stage">
+      <div v-if="detail" v-loading="friendStore.loadingDetail" class="detail-card">
+        <div class="detail-header">
+          <MediaAvatar :size="68" :src="detail.avatar || undefined">
+            {{ getAvatarInitial(detail.nickname) }}
+          </MediaAvatar>
+          <div>
+            <h2>{{ detail.nickname }}</h2>
+            <p class="uid">ID: {{ detail.userId }}</p>
+            <el-tag size="small" :type="detail.status === FriendStatusEnum.BLOCKED ? 'danger' : 'success'">
+              {{ statusText(detail.status) }}
+            </el-tag>
+          </div>
+        </div>
+
+        <el-descriptions :column="1" border class="detail-info">
+          <el-descriptions-item label="邮箱">{{ detail.email || '未设置' }}</el-descriptions-item>
+          <el-descriptions-item label="手机号">{{ detail.phone || '未绑定' }}</el-descriptions-item>
+          <el-descriptions-item label="性别">{{ genderText(detail.gender) }}</el-descriptions-item>
+          <el-descriptions-item label="个性签名">{{ detail.signature || '这个人很懒，什么都没写' }}</el-descriptions-item>
+          <el-descriptions-item label="会话 ID">{{ detail.sessionId || '暂无会话' }}</el-descriptions-item>
+        </el-descriptions>
+
+        <div class="detail-actions">
+          <el-button type="primary" :disabled="!detail.sessionId" @click="startChat(detail.sessionId)">
+            发消息
+          </el-button>
+          <el-button
+            :type="detail.status === FriendStatusEnum.BLOCKED ? 'warning' : 'default'"
+            plain
+            @click="handleToggleBlock"
+          >
+            {{ detail.status === FriendStatusEnum.BLOCKED ? '取消拉黑' : '拉黑好友' }}
+          </el-button>
+          <el-button type="danger" plain @click="handleDelete">删除好友</el-button>
+        </div>
+      </div>
+
+      <div v-else class="empty-stage">
+        <el-empty description="选择左侧好友查看详细资料" :image-size="96" />
+      </div>
+    </div>
+
+    <AddFriendDialog v-model="addFriendVisible" />
+    <CreateGroupDialog v-model="createGroupVisible" />
+  </div>
+</template>
+
+<script setup lang="ts">
+import MediaAvatar from '@/components/MediaAvatar.vue'
+import { computed, onMounted, ref } from 'vue'
+import { useRouter } from 'vue-router'
+import { ElMessage, ElMessageBox } from 'element-plus'
+import { Search, UserFilled } from '@element-plus/icons-vue'
+import CreateGroupDialog from '@/components/chat/CreateGroupDialog.vue'
+import AddFriendDialog from '@/components/contact/AddFriendDialog.vue'
+import { useChatStore } from '@/stores/chat'
+import { useFriendStore } from '@/stores/friend'
+import { FriendStatusEnum } from '@/types/friend'
+import { getAvatarInitial } from '@/utils/format'
+
+const router = useRouter()
+const friendStore = useFriendStore()
+const chatStore = useChatStore()
+
+const searchKey = ref('')
+const selectedId = ref('')
+const addFriendVisible = ref(false)
+const createGroupVisible = ref(false)
+
+const detail = computed(() => friendStore.selectedFriendDetail)
+
+onMounted(async () => {
+  const list = await friendStore.fetchFriends()
+  if (list.length > 0 && !selectedId.value) {
+    await selectFriend(list[0].userId)
+  }
+})
+
+let filterTimer: number | null = null
+function handleFilter() {
+  if (filterTimer) window.clearTimeout(filterTimer)
+  filterTimer = window.setTimeout(() => {
+    friendStore.fetchFriends(searchKey.value.trim())
+  }, 250)
+}
+
+async function selectFriend(friendId: string) {
+  selectedId.value = friendId
+  await friendStore.fetchFriendDetail(friendId)
+}
+
+function statusText(status: number) {
+  if (status === FriendStatusEnum.NORMAL) return '正常好友'
+  if (status === FriendStatusEnum.BLOCKED) return '已拉黑'
+  if (status === FriendStatusEnum.DELETED) return '已删除'
+  return '非好友'
+}
+
+function genderText(g: number | null) {
+  if (g === 0) return '女'
+  if (g === 1) return '男'
+  return '未知'
+}
+
+async function startChat(sessionId: string | null) {
+  if (!sessionId) return
+  await chatStore.initSessions()
+  await chatStore.selectSession(sessionId)
+  router.push('/chat')
+}
+
+async function handleToggleBlock() {
+  if (!detail.value) return
+  const blocked = detail.value.status === FriendStatusEnum.BLOCKED
+  await friendStore.toggleBlockFriend(detail.value.userId, blocked)
+  ElMessage.success(blocked ? '已取消拉黑' : '已拉黑该好友')
+}
+
+async function handleDelete() {
+  if (!detail.value) return
+  const confirmed = await ElMessageBox.confirm(
+    `确定要删除好友「${detail.value.nickname}」吗？`,
+    '删除好友',
+    { confirmButtonText: '确定删除', cancelButtonText: '取消', type: 'warning' }
+  )
+    .then(() => true)
+    .catch(() => false)
+  if (!confirmed) return
+
+  await friendStore.removeFriend(detail.value.userId)
+  selectedId.value = ''
+  await chatStore.initSessions()
+  ElMessage.success('已删除好友')
+}
+</script>
+
+<style scoped lang="scss">
+@use '@/assets/styles/variables.scss' as *;
+
+.contact-page {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  display: flex;
+  overflow: hidden;
+}
+
+.contact-list-panel {
+  width: 296px;
+  flex-shrink: 0;
+  background: $bg-list;
+  border-right: 1px solid $border-light;
+  display: flex;
+  flex-direction: column;
+}
+
+.panel-header {
+  padding: 14px 12px 10px;
+  background: $bg-white;
+  display: flex;
+  gap: 8px;
+}
+
+.sub-actions {
+  padding: 6px 12px 10px;
+  background: $bg-white;
+  border-bottom: 1px solid $border-light;
+  display: flex;
+  justify-content: space-between;
+}
+
+.friend-list {
+  flex: 1;
+  overflow-y: auto;
+  padding: 6px;
+}
+
+.friend-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px;
+  border-radius: 10px;
+  cursor: pointer;
+
+  &:hover {
+    background: $bg-list-hover;
+  }
+
+  &.active {
+    background: $bg-list-active;
+  }
+}
+
+.friend-meta {
+  min-width: 0;
+  flex: 1;
+
+  .friend-name {
+    font-size: 14px;
+    font-weight: 600;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .friend-sig {
+    margin-top: 3px;
+    font-size: 12px;
+    color: $text-secondary;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+}
+
+.detail-stage {
+  flex: 1;
+  background: $bg-chat;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+}
+
+.detail-card {
+  width: 480px;
+  max-width: 100%;
+  background: $bg-white;
+  border-radius: 14px;
+  padding: 28px;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.05);
+}
+
+.detail-header {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  margin-bottom: 20px;
+
+  h2 {
+    margin: 0 0 4px;
+    font-size: 20px;
+  }
+
+  .uid {
+    margin: 0 0 6px;
+    font-size: 12px;
+    color: $text-muted;
+  }
+}
+
+.detail-actions {
+  margin-top: 22px;
+  display: flex;
+  gap: 10px;
+}
+</style>
