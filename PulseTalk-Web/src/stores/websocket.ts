@@ -1,6 +1,7 @@
 import { computed, ref } from 'vue'
 import { defineStore } from 'pinia'
 import type { MessageRequestPayload, MessageResponse, SystemNotificationMessage } from '@/types/message'
+import type { ControlFrame } from '@/api/conversation'
 import { MessageType } from '@/types/message'
 import { getAccessToken } from '@/utils/auth'
 import { parseBigIntJson } from '@/utils/json'
@@ -14,6 +15,12 @@ type ReconnectHandler = () => void
 
 export const useWebSocketStore = defineStore('websocket', () => {
   const status = ref<WsStatus>('disconnected')
+  const reliable = ref(false)
+  const controlListeners = new Set<(event: ControlFrame) => void>()
+  function onControl(fn: (event: ControlFrame) => void) {
+    controlListeners.add(fn)
+    return () => { controlListeners.delete(fn) }
+  }
   const lastError = ref<string>('')
   const connectedUrl = ref<string>('')
   const reconnectAttempt = ref<number>(0)
@@ -116,6 +123,11 @@ export const useWebSocketStore = defineStore('websocket', () => {
     }
     if (!parsed || typeof parsed !== 'object') return
 
+    if (typeof parsed.event === 'string') {
+      if (parsed.event === 'server.hello') reliable.value = parsed.version === 2
+      controlListeners.forEach((fn) => fn(parsed as unknown as ControlFrame))
+      return
+    }
     const msgType = Number(parsed.type)
     if (
       msgType === MessageType.SYSTEM_NEW_APPLY ||
@@ -158,6 +170,8 @@ export const useWebSocketStore = defineStore('websocket', () => {
 
       ws.onopen = () => {
         if (socket !== ws) return
+        reliable.value = false
+        ws.send(JSON.stringify({ event: 'client.hello', version: 2 }))
         const isReconnect = wasDisconnected
         wasDisconnected = false
         status.value = 'connected'
@@ -204,6 +218,7 @@ export const useWebSocketStore = defineStore('websocket', () => {
   }
 
   function disconnect() {
+    reliable.value = false
     connectEpoch += 1
     manualClose = true
     wasDisconnected = false
@@ -258,6 +273,8 @@ export const useWebSocketStore = defineStore('websocket', () => {
 
   return {
     status,
+    reliable,
+    onControl,
     lastError,
     connectedUrl,
     reconnectAttempt,

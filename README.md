@@ -1,10 +1,26 @@
 # 脉语 PulseTalk
 
-基于 **Spring Cloud 微服务 + Netty WebSocket + Vue 3** 的分布式即时通信（IM）系统，支持单聊/群聊、红包、AI 智能助手、图片消息、离线消息同步等完整即时通讯能力。
+基于 **Spring Cloud、Netty WebSocket 和 Vue 3** 的即时通信系统。支持好友与群组聊天、图片、红包、全文搜索，以及能连续看图的通义千问助手。
+
+[快速启动](#快速启动windows-本地开发) · [设计方案](docs/PulseTalk-core-plan.md) · [升级、协议与实测结果](docs/messaging-verification.md) · [复跑压测](docs/messaging-load.md)
 
 ## 界面预览
 
-以下截图来自本地演示环境，点击图片可查看原图。
+在聊天记录中按日期和图片附言找回一张图，点结果回到原文，再长按图片选择「针对这张图提问」。下一条消息会带上同一张原图，无需重新上传。下图来自本地演示环境，点击可查看原图。
+
+| 筛选聊天记录 | 长按打开图片菜单 | 连续追问同一张图 |
+| :---: | :---: | :---: |
+| [![按日期、图片类型和关键词筛选聊天记录](docs/screenshots/message-search.png)](docs/screenshots/message-search.png) | [![针对图片提问、复制附言、转发与收藏](docs/screenshots/image-actions.png)](docs/screenshots/image-actions.png) | [![先识别背景颜色，接着追问图形和颜色](docs/screenshots/vision-followup.png)](docs/screenshots/vision-followup.png) |
+
+<details>
+<summary>桌面端 · AI 回答中的 Markdown 表格与代码复制</summary>
+
+[![AI 助手生成配色表格和可一键复制的 CSS 代码块](docs/screenshots/assistant-markdown.png)](docs/screenshots/assistant-markdown.png)
+
+</details>
+
+<details>
+<summary>更多界面 · 登录、会话列表、好友聊天和群红包</summary>
 
 | 桌面端 · 登录与演示账号 | 桌面端 · AI 助手对话 |
 | :---: | :---: |
@@ -14,14 +30,19 @@
 | :---: | :---: | :---: |
 | [![搜索和切换会话](docs/screenshots/sessions.png)](docs/screenshots/sessions.png) | [![好友聊天与表情面板](docs/screenshots/emoji.png)](docs/screenshots/emoji.png) | [![设置群红包类型、金额和个数](docs/screenshots/packet.png)](docs/screenshots/packet.png) |
 
+</details>
+
 ## 功能特性
 
 - **账号与鉴权**：邮箱注册/登录、JWT 双 Token（Access + Refresh）自动续期、网关统一鉴权
 - **好友体系**：好友申请/通过/拒绝、好友列表、单聊会话自动建立
-- **实时消息**：Netty WebSocket 长连接、心跳保活、断线重连、失败重发、消息去重
+- **可靠发送**　消息入库后才显示已发送。断线后先查回执、按会话序号补拉。重试复用同一请求编号。
+- **聊天记录**　从会话列表搜索全部聊天，或在聊天窗口搜索当前会话。支持关键词、日期、消息类型组合筛选，点结果定位原文并向前后翻页。
+- **消息操作**　桌面端右键或点击气泡旁的更多按钮，移动端长按。可引用、复制、转发和收藏。单聊和群聊支持两分钟内撤回自己发送的文本、图片和表情。会话列表中的星标打开个人收藏。
 - **离线消息**：Kafka 异步落库（MySQL），Canal 订阅 binlog 同步 Redis 热数据，冷热数据合并分页（游标支持同秒多消息）
 - **红包**：普通/拼手气红包、Redis Lua 原子领取防超发、24 小时过期自动退款、领取幂等
-- **AI 助手**：LangChain4j + 通义千问（Qwen）流式对话、RAG 知识库（pgvector）、工具调用（邮件等）
+- **AI 助手**　默认使用 `qwen4-max`，支持流式输出、停止、重试、Markdown 表格和代码复制，保留 RAG 知识库与工具调用。
+- **连续看图**　在助手中选择、拖入或粘贴一张图片。选图条保留时，下一次提问会再读同一张原图。点击叉号可取消，也可从历史图片的菜单中选择「针对这张图提问」。
 - **媒体消息**：MinIO 私有桶 + 预签名 URL、成员权限校验、签名过期自动刷新
 - **群聊**：创建群、邀请成员、群红包（人数上限校验）
 
@@ -34,8 +55,8 @@ PulseTalk-Web (Vue 3 + TypeScript + Vite)
 GateWay (Spring Cloud Gateway, 10011)        Netty WebSocket (RealTimeService, 19101)
    │
    ├── UserService        8104   用户/好友/会话/媒体签名
-   ├── RealTimeService    8102   WS 连接管理、消息推送、雪花 ID
-   ├── OfflineDataService 8101   消息落库、历史/离线消息、Canal 同步
+   ├── RealTimeService    8102   WS 连接管理、消息确认与推送、AI 生成任务
+   ├── OfflineDataService 8101   消息事务、事件补拉、历史搜索、消息操作、Canal 同步
    ├── RedPacketService   8103   红包收发/过期退款（Redis Lua）
    └── AiService          8105   AI 对话、RAG、工具调用
 
@@ -61,12 +82,15 @@ PulseTalk-Web/       前端工程（Vue 3 + Pinia + Element Plus + SCSS）
 
 ## 快速启动（Windows 本地开发）
 
-前置依赖：JDK 17、Maven 3.9、Node.js 20+、Docker Desktop。
+需要 JDK 17、Maven 3.9、Node.js 22+ 和 Docker Desktop。以下命令从仓库根目录开始。
+
+**已有数据的环境**请先备份 MySQL，保留现有 `.env.local` 与数据卷。新版基础设施脚本会自动应用可重复执行的 [02-messaging.sql](PulseTalk/docker/mysql/init/02-messaging.sql)。自管 MySQL 8 需在更新服务前手动执行此文件。离线消息服务会分批为旧记录建立索引。
 
 ```powershell
 # 1. 配置环境变量（含 MySQL/Redis/PG 密码、QWEN_API_KEY 等）
-cd PulseTalk
-cp .env.local.example .env.local   # 然后编辑填入真实配置
+Set-Location PulseTalk
+if (-not (Test-Path .env.local)) { Copy-Item .env.local.example .env.local }
+# 首次启动前编辑 .env.local，将百炼 API Key 仅保存在后端环境中
 
 # 2. 启动中间件（MySQL 3307 / Redis 16379 / Nacos 8848 / Kafka 19092 / MinIO 19000 / Canal 11112 / pgvector 54328）
 .\start-infrastructure.ps1
@@ -75,8 +99,8 @@ cp .env.local.example .env.local   # 然后编辑填入真实配置
 .\start-backend.ps1
 
 # 4. 启动前端（http://127.0.0.1:5173）
-cd ..\PulseTalk-Web
-npm install
+Set-Location ..\PulseTalk-Web
+npm ci
 npm run dev
 ```
 
@@ -87,22 +111,26 @@ npm run dev
 ## 测试
 
 ```powershell
-# 后端：全部单元测试 + Spring 上下文集成测试（需先启动中间件并加载 .env.local）
-cd PulseTalk
-mvn -B -fae clean package "-Dspring.profiles.active=local"
+# 后端单元测试和打包。完整的 Spring 上下文测试应使用独立的测试环境
+Set-Location PulseTalk
+mvn -B -pl AiService,RealTimeService,OfflineDataService,UserService,GateWay,RedPacketService -am package "-Dtest=!*ApplicationTests" "-Dsurefire.failIfNoSpecifiedTests=false"
 
-# 前端：类型检查与生产构建
-cd PulseTalk-Web
+# 前端状态测试、类型检查与生产构建
+Set-Location ..\PulseTalk-Web
+npm test
 npm run type-check
 npm run build
+
+# 仅在本地演示环境执行，需要已启动的服务、MinIO 和 demo1、demo2 账号
+npm run test:messaging
 ```
 
-覆盖范围：红包分配算法（32 例）、网关鉴权白名单、雪花 ID 配置与唯一性、WebSocket 连接管理、离线消息冷热数据排序、Canal 异常重试，以及注册/登录/好友/红包/历史消息全链路 E2E。
+双账号联调会登录演示账号并发送测试文本和图片，完成后撤回测试消息。真实模型测试需要单独选择执行，可能产生费用。详见[验收说明](docs/messaging-verification.md)。
 
 ## 技术要点
 
 - **资金安全**：红包领取使用 Redis Lua 脚本原子完成「权限校验 + 幂等 + 取钱 + 记录」，过期结算与销毁原子化，数据库唯一约束兜底防重复入账
-- **消息可靠性**：发送方雪花 ID 去重、失败重发不重复入库；历史分页使用 `(时间, 消息ID)` 双游标，同秒消息不漏页；冷热数据按真实时间戳排序合并
+- **消息可靠性**　以发送者、会话和客户端请求编号联合去重，校验重试内容。消息、搜索索引和事件一起提交。历史使用时间和消息 ID 双游标，重连按会话事件序号补拉。
 - **实时通道**：断线自动清理连接映射，条件删除防止旧连接误删新连接，异常 token 握手即拒绝
 - **安全**：网关白名单精确匹配防前缀绕过、MinIO 预签名 URL 短时有效且校验会话成员、JWT 密钥与本地凭据不入库（`.env.local` 已 gitignore）
 
@@ -139,9 +167,9 @@ npm run build
   <tr><td align="center"><font size="5">▼</font> 文本消息（业务处理）</td></tr>
   <tr><td align="center" bgcolor="#d9ead3">
     <b>消息业务链路</b><br/>
-    解析 TextWebSocketFrame → <b>SnowflakeDynamicUtil</b> 生成 messageId（workerId=1）→ 序列化投递 <b>Kafka store-topic</b><br/>
-    ⇓ OfflineDataService 消费落库 MySQL（去重）⇓ push-topic ⇐ RealTimeService 消费<br/>
-    <b>ChannelManager</b> 按 userId 找到接收方 Channel → <code>writeAndFlush</code> 实时推送（离线则记离线时间）
+    V2 客户端协商协议 → 校验通道身份和会话 → 分配候选消息 ID → <b>Kafka store-topic</b><br/>
+    ⇓ OfflineDataService 去重并提交消息、索引和事件 → 发布事件到 <b>push-topic</b><br/>
+    ⇓ RealTimeService 按有效成员推送，向发送方确认正式消息 ID。掉线后按序号补拉。
   </td></tr>
   <tr><td align="center"><font size="5">▲</font> 响应返回（Outbound，Pipeline 反向写回）</td></tr>
   <tr><td align="center" bgcolor="#e8f0fe"><b>客户端</b> 接收推送 / pong 心跳应答 / 失败重发（clientMessageId 幂等）</td></tr>

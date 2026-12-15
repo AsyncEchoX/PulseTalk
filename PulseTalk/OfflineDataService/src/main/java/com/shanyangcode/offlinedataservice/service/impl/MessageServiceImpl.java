@@ -1,7 +1,6 @@
 package com.shanyangcode.offlinedataservice.service.impl;
 
 import com.shanyangcode.common.utils.ImageMessageStorage;
-import cn.hutool.core.bean.BeanUtil;
 import com.alibaba.fastjson2.JSON;
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
@@ -12,7 +11,6 @@ import com.shanyangcode.common.constant.MessageTypeConstant;
 import com.shanyangcode.common.exception.BusinessException;
 import com.shanyangcode.common.exception.ThrowUtils;
 import com.shanyangcode.common.model.dto.MessageBody;
-import com.shanyangcode.common.model.dto.MessageRequest;
 import com.shanyangcode.common.model.vo.MessageResponse;
 import com.shanyangcode.common.utils.FormatDateUtil;
 import com.shanyangcode.offlinedataservice.client.AiServiceClient;
@@ -26,7 +24,6 @@ import com.shanyangcode.offlinedataservice.service.MessageService;
 
 import jakarta.annotation.Resource;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.dao.DuplicateKeyException;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.ZSetOperations;
 import org.springframework.stereotype.Service;
@@ -51,33 +48,6 @@ public class MessageServiceImpl extends ServiceImpl<MessageMapper, Message>
             .comparingLong(MessageServiceImpl::historyTimestamp)
             .thenComparing(MessageResponse::getMessageId)
             .reversed();
-
-
-    @Override
-    public void saveMessageToMySQL(MessageRequest messageRequest) {
-        if (messageRequest == null || messageRequest.getBody() == null) {
-            log.warn("忽略空消息落库请求: {}", messageRequest);
-            return;
-        }
-        Message message = new Message();
-        BeanUtil.copyProperties(messageRequest, message);
-        MessageBody body = messageRequest.getBody();
-        Integer type = messageRequest.getType();
-        // 红包消息：将整个 body 序列化为 JSON 存入 content
-        if (type != null && type == MessageTypeConstant.RED_PACKET_MESSAGE) {
-            message.setContent(JSON.toJSONString(body));
-        } else if (type != null && type == MessageTypeConstant.IMAGE_MESSAGE) {
-            message.setContent(ImageMessageStorage.encode(body));
-        } else {
-            message.setContent(body.getContent());
-        }
-        message.setReplyId(body.getReplyId());
-        try {
-            ThrowUtils.throwIf(!this.save(message), ErrorCode.SYSTEM_ERROR);
-        } catch (DuplicateKeyException e) {
-            log.info("消息已存在，幂等跳过落库: messageId={}", messageRequest.getMessageId());
-        }
-    }
 
 
     @Resource
@@ -350,6 +320,7 @@ public class MessageServiceImpl extends ServiceImpl<MessageMapper, Message>
 
         QueryWrapper<Message> queryWrapper = new QueryWrapper<>();
         queryWrapper.eq("session_id", sessionId)
+                .isNull("recalled_at")
                 .ge("created_time", timeThresholdStr)
                 .orderByAsc("created_time", "message_id")
                 .last("LIMIT 500");

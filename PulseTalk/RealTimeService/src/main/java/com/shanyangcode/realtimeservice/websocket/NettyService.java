@@ -31,12 +31,21 @@ public class NettyService {
     @Value("${netty.port:9101}")
     private int port;
 
+    @Value("${minio.url:${MINIO_URL:http://127.0.0.1:19000}}")
+    private String mediaEndpoint;
+
     private final NioEventLoopGroup bossGroup = new NioEventLoopGroup(1);
 
 
     private final NioEventLoopGroup workerGroup = new NioEventLoopGroup(NettyRuntime.availableProcessors() * 2);
 
 
+    // Netty assigns a channel to one ordered executor. Blocking membership queries must
+    // not stall the I/O loop handling heartbeats and writes for other connections.
+    private final io.netty.util.concurrent.DefaultEventExecutorGroup business =
+            new io.netty.util.concurrent.DefaultEventExecutorGroup(8,
+                    new io.netty.util.concurrent.DefaultThreadFactory("message-worker"),
+                    1024,io.netty.util.concurrent.RejectedExecutionHandlers.reject());
     private final StringRedisTemplate stringRedisTemplate;
 
     private final KafkaTemplate<String, String> kafkaTemplate;
@@ -65,7 +74,7 @@ public class NettyService {
                         channelPipeline.addLast(new HttpObjectAggregator(65536));
                         channelPipeline.addLast(new WebSocketAuthHeader(stringRedisTemplate));
                         channelPipeline.addLast(new WebSocketServerProtocolHandler("/ws/netty", "pulsetalk", true));
-                        channelPipeline.addLast(new WebSocketHandel(kafkaTemplate, stringRedisTemplate, jdbcTemplate));
+                        channelPipeline.addLast(business,new WebSocketHandel(kafkaTemplate, stringRedisTemplate, jdbcTemplate, mediaEndpoint));
                     }
                 });
         serverBootstrap.bind(port).sync();
@@ -77,6 +86,7 @@ public class NettyService {
     public void destroy() {
         bossGroup.shutdownGracefully();
         workerGroup.shutdownGracefully();
+        business.shutdownGracefully();
     }
 
 }

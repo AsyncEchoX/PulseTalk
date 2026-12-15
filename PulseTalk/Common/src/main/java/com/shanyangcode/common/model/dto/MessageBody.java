@@ -15,6 +15,9 @@ public class MessageBody {
 
     private Long replyId;
 
+    /** 连续视觉追问所选择的同会话原图。 */
+    private Long imageContextMessageId;
+
     /**
      * 红包ID（红包消息专用）
      */

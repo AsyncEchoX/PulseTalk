@@ -1,12 +1,22 @@
 package com.shanyangcode.common.utils;
 
 import cn.hutool.json.JSONUtil;
+import com.shanyangcode.common.constant.CommonConstant;
 import com.shanyangcode.common.constant.MessageTypeConstant;
 import com.shanyangcode.common.model.dto.MessageBody;
 
 /** 兼容原有纯 URL 图片，只有带提问的图片才需要将两个字段一起存入 content。 */
 public final class ImageMessageStorage {
     private ImageMessageStorage() {}
+
+    /** Only a direct object in this sender's namespace may be attached to a new message. */
+    public static String ownedObject(String endpoint, String reference, Long sender) {
+        if (endpoint == null || endpoint.isBlank() || sender == null || reference == null) return null;
+        String prefix = endpoint.replaceAll("/+$", "") + "/" + CommonConstant.BUCKET_NAME + "/";
+        if (!reference.startsWith(prefix + "chat_" + sender + "_")) return null;
+        String name = reference.substring(prefix.length());
+        return name.matches("chat_[0-9]+_[0-9]+_[^/\\\\\\p{Cntrl}]+") ? name : null;
+    }
 
     public static String encode(MessageBody body) {
         if (body == null) return null;

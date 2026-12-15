@@ -15,6 +15,7 @@ export enum MessageType {
 export interface MessageBody {
   content: string
   caption?: string
+  imageContextMessageId?: string
   replyId?: string | null
   redPacketId?: string | null
   redPacketWrapperText?: string | null
@@ -31,6 +32,10 @@ export interface MessageRequestPayload {
 }
 
 export interface MessageResponse {
+  recalled?: boolean
+  replyPreview?: string
+  replySenderId?: string
+  questionMessageId?: string
   sessionId: string
   senderId: string
   type: number
@@ -44,13 +49,16 @@ export interface MessageResponse {
   body: MessageBody
 }
 
-export type LocalSendStatus = 'sending' | 'sent' | 'failed'
+export type LocalSendStatus = 'sending' | 'confirming' | 'sent' | 'failed'
 
 export interface ChatMessage extends MessageResponse {
   localKey: string
   timestamp: number
   sendStatus?: LocalSendStatus
+  failure?: string
+  retryable?: boolean
   rawPayload?: MessageRequestPayload
+  localImage?: File
 }
 
 export interface SystemNotificationMessage {

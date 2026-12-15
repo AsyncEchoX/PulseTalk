@@ -43,6 +43,9 @@ public class Message {
      * 消息引用 id
      */
     private Long replyId;
+    private String clientMessageId;
+    private Date recalledAt;
+    private Long imageContextId;
 
     /**
      * 会话类型: 0 单聊，1 群聊

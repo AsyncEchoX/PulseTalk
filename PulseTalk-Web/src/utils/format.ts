@@ -77,6 +77,18 @@ export function formatMessagePreview(type: number, content: string, wrapperText?
   }
 }
 
+/** Keep Markdown tables, headings and code fences out of the one-line conversation summary. */
+export function assistantPreview(content: string): string {
+  return content.slice(0, 320)
+    .replace(/^```[^\n]*/gm, ' ')
+    .replace(/^\s*\|[ |:-]+\|\s*$/gm, ' ')
+    .replace(/^\s*#{1,6}\s+/gm, '')
+    .replace(/[|`]|\*\*/g, ' ')
+    .replace(/\s+/g, ' ').trim().slice(0, 100) || '[AI 回答]'
+}
+
 export function createClientMessageId(prefix = 'msg'): string {
-  return `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`
+  if (typeof globalThis.crypto?.randomUUID === 'function') return prefix + '_' + crypto.randomUUID()
+  const bytes = crypto.getRandomValues(new Uint8Array(16))
+  return prefix + '_' + Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')
 }

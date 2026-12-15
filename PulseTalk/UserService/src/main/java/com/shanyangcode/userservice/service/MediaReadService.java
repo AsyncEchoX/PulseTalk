@@ -63,13 +63,11 @@ public class MediaReadService {
         if (!isMember) {
             return false;
         }
-        if (request.messageId() == null) {
-            // 本地乐观消息尚未入库，仅允许发送者预览自己刚上传的对象。
-            return objectName.startsWith("chat_" + userId + "_");
-        }
+        // Pending uploads use a local preview. Never grant a chat URL without a live message.
+        if (request.messageId() == null) return false;
 
         // 消息 ID 是主键。比对实际存储的引用，防止用会话内的消息 ID 签发其他对象。
-        return jdbc.queryForList("SELECT content FROM message WHERE message_id = ? AND session_id = ? AND type = ?",
+        return jdbc.queryForList("SELECT content FROM message WHERE message_id = ? AND session_id = ? AND type = ? AND recalled_at IS NULL",
                         String.class, request.messageId(), request.sessionId(), MessageTypeConstant.IMAGE_MESSAGE)
                 .stream().map(value -> ImageMessageStorage.decode(MessageTypeConstant.IMAGE_MESSAGE, value))
                 .anyMatch(body -> request.reference().equals(body.getContent()));

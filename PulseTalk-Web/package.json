@@ -6,19 +6,24 @@
   "scripts": {
     "dev": "vite --host 127.0.0.1 --port 5173",
     "build": "vue-tsc -b && vite build",
-    "type-check": "vue-tsc --noEmit",
+    "type-check": "vue-tsc --noEmit -p tsconfig.app.json",
+    "test": "node --test tests/chat-state.test.mjs",
+    "test:messaging": "node tests/messaging.e2e.mjs",
     "preview": "vite preview --host 127.0.0.1 --port 4173"
   },
   "dependencies": {
     "@element-plus/icons-vue": "^2.3.1",
     "axios": "^1.7.9",
+    "dompurify": "^3.5.1",
     "element-plus": "^2.9.5",
     "json-bigint": "^1.0.0",
+    "markdown-it": "^15.1.0",
     "pinia": "^2.3.1",
     "vue": "^3.5.13",
     "vue-router": "^4.5.0"
   },
   "devDependencies": {
+    "@types/markdown-it": "^14.2.0",
     "@types/node": "^22.13.4",
     "@vitejs/plugin-vue": "^5.2.1",
     "sass": "^1.85.0",

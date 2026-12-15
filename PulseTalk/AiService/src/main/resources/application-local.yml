@@ -6,6 +6,7 @@ spring:
     password: ${MYSQL_PASSWORD:}
   data:
     redis:
+      database: 2
       host: ${REDIS_HOST:127.0.0.1}
       port: ${REDIS_PORT:16379}
       password: ${REDIS_PASSWORD:}

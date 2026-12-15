@@ -13,4 +13,8 @@ public interface AiServiceClient {
     @PostMapping("/api/ai/chat")
     String chat(@RequestBody ChatRequest chatRequest);
 
+    @PostMapping(value="/api/internal/ai/generate", produces="text/event-stream")
+    feign.Response stream(@org.springframework.web.bind.annotation.RequestHeader("X-Generation-Grant") String grant,
+                          @RequestBody com.shanyangcode.common.model.dto.AiGeneration generation);
+
 }

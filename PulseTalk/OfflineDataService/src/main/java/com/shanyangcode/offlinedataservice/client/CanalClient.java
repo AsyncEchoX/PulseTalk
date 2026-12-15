@@ -272,6 +272,14 @@ public class CanalClient implements CommandLineRunner {
             for (CanalEntry.RowData rowData : rowChange.getRowDatasList()) {
                 if (rowChange.getEventType() == CanalEntry.EventType.INSERT) {
                     handleInsert(rowData.getAfterColumnsList(), tableName);
+                } else if (eventType == CanalEntry.EventType.UPDATE || eventType == CanalEntry.EventType.DELETE) {
+                    var columns = eventType == CanalEntry.EventType.DELETE ?
+                            rowData.getBeforeColumnsList() : rowData.getAfterColumnsList();
+                    for (var column : columns) {
+                        if ("session_id".equals(column.getName())) {
+                            stringRedisTemplate.delete(CommonConstant.SESSION_KEY_REDIS + column.getValue());
+                        }
+                    }
                 }
             }
         }
@@ -284,11 +292,11 @@ public class CanalClient implements CommandLineRunner {
         for (CanalEntry.Column column : columns) {
             map.put(column.getName(), column.getValue());
         }
-        log.info("表名：{}，数据：{}", tableName, map);
+        log.debug("同步消息表 {}", tableName);
 
         // 1. 构建完整的消息对象
         MessageResponse messageResponse = buildMessageFromMap(map);
-        log.info("消息体：{}", messageResponse);
+        messageResponse.setClientMessageId(map.get("client_message_id"));
         storeMessageToRedis(messageResponse);
 
     }

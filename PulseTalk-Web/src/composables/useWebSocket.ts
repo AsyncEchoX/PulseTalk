@@ -2,6 +2,7 @@ import { computed } from 'vue'
 import { useChatStore } from '@/stores/chat'
 import { useWebSocketStore } from '@/stores/websocket'
 
+let stopControl: (() => void) | null = null
 let stopChatSub: (() => void) | null = null
 let stopNoticeSub: (() => void) | null = null
 let stopReconnectSub: (() => void) | null = null
@@ -16,6 +17,17 @@ export function useWebSocket() {
 
   function setup(nettyUri?: string | null) {
     teardownListeners()
+    const control = wsStore.onControl(chatStore.handleControl)
+    const check = () => {
+      if (!document.hidden && wsStore.isConnected) chatStore.checkUpdates()
+    }
+    const interval = window.setInterval(check, 20_000)
+    document.addEventListener('visibilitychange', check)
+    stopControl = () => {
+      control()
+      window.clearInterval(interval)
+      document.removeEventListener('visibilitychange', check)
+    }
     stopChatSub = wsStore.onChatMessage((msg) => {
       chatStore.handleIncomingChatMessage(msg)
     })
@@ -32,6 +44,8 @@ export function useWebSocket() {
   }
 
   function teardownListeners() {
+    stopControl?.()
+    stopControl = null
     if (stopChatSub) {
       stopChatSub()
       stopChatSub = null

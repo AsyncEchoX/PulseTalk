@@ -3,6 +3,7 @@ package com.shanyangcode.realtimeservice.consumer;
 import com.shanyangcode.common.constant.CommonConstant;
 import com.shanyangcode.common.constant.SessionTypeConstant;
 import com.shanyangcode.common.model.dto.MessageRequest;
+import com.shanyangcode.common.utils.ImageMessageStorage;
 import io.minio.GetObjectArgs;
 import io.minio.MinioClient;
 import org.springframework.beans.factory.annotation.Value;
@@ -16,7 +17,7 @@ import java.io.InputStream;
 public class AiImageReader {
     private static final int MAX_BYTES = 10 * 1024 * 1024;
     private final JdbcTemplate jdbc;
-    private final String prefix;
+    private final String endpoint;
     private final MinioClient minio;
 
     public AiImageReader(JdbcTemplate jdbc, @Value("${minio.url:${MINIO_URL:http://127.0.0.1:19000}}") String endpoint,
@@ -24,7 +25,7 @@ public class AiImageReader {
                          @Value("${minio.secret-key:${MINIO_SECRET_KEY:}}") String secret) {
         this.jdbc = jdbc;
         String normalizedEndpoint = endpoint == null ? "" : endpoint.replaceAll("/+$", "");
-        this.prefix = normalizedEndpoint + "/" + CommonConstant.BUCKET_NAME + "/";
+        this.endpoint = normalizedEndpoint;
         this.minio = access == null || access.isBlank() || secret == null || secret.isBlank() || normalizedEndpoint.isBlank() ? null
                 : MinioClient.builder().endpoint(normalizedEndpoint).credentials(access, secret).build();
     }
@@ -46,13 +47,8 @@ public class AiImageReader {
     }
 
     String checkedName(String reference, Long sender) {
-        if (sender == null || reference == null || !reference.startsWith(prefix + "chat_" + sender + "_")) {
-            throw new IllegalArgumentException("无效的图片引用");
-        }
-        String name = reference.substring(prefix.length());
-        if (!name.matches("chat_[0-9]+_[0-9]+_[^/\\\\\\p{Cntrl}]+")) {
-            throw new IllegalArgumentException("无效的图片名称");
-        }
+        String name = ImageMessageStorage.ownedObject(endpoint, reference, sender);
+        if (name == null) throw new IllegalArgumentException("无效的图片引用");
         return name;
     }
 }

@@ -42,6 +42,10 @@ public class AiChatService {
     @Bean
     public AiChat aiChat() {
 
+        return withMemory(redisChatMemoryStore);
+    }
+
+    public AiChat withMemory(dev.langchain4j.store.memory.chat.ChatMemoryStore memory) {
         var builder = AiServices.builder(AiChat.class)
                 .chatModel(chatModel)
                 .streamingChatModel(streamingChatModel)
@@ -50,7 +54,7 @@ public class AiChatService {
                 .chatMemoryProvider(memoryId -> MessageWindowChatMemory
                         .builder()
                         .id(memoryId)
-                        .chatMemoryStore(redisChatMemoryStore)
+                        .chatMemoryStore(memory)
                         .maxMessages(20)
                         .build())
                 .tools(new TimeTool(), ragTool, emailTool);

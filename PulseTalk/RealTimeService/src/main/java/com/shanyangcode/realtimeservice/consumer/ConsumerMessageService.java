@@ -46,6 +46,9 @@ public class ConsumerMessageService {
     private AiServiceClient aiServiceClient;
 
     @Resource
+    private CommittedPush committedPush;
+
+    @Resource
     private AiImageReader aiImageReader;
 
     @Resource
@@ -69,8 +72,14 @@ public class ConsumerMessageService {
 
 
 
-    @KafkaListener(topics = "push-topic", groupId = "pulse-talk-push-group-0")
+    @KafkaListener(topics = "push-topic", groupId = "pulse-talk-push-group-0",
+            concurrency = "${messaging.push-concurrency:3}")
     public void consume(String message) {
+        var frame = JSONUtil.parseObj(message);
+        if (frame!=null && frame.containsKey("event")) {
+            committedPush.deliver(frame);
+            return;
+        }
         MessageRequest messageRequest = JSONUtil.toBean(message, MessageRequest.class);
         if (messageRequest == null || messageRequest.getSessionType() == null) {
             return;
@@ -211,7 +220,7 @@ public class ConsumerMessageService {
             TextWebSocketFrame frame = new TextWebSocketFrame(JSONUtil.toJsonStr(messageResponse));
             channel.writeAndFlush(frame).addListener((ChannelFutureListener) future -> {
                 if (future.isSuccess()) {
-                    log.info("消息发送成功: {}", messageResponse);
+                    log.debug("消息发送成功: {}", messageResponse.getMessageId());
                 } else {
                     log.info("消息发送失败: {}", future.cause() != null ? future.cause().getMessage() : "未知错误");
                 }

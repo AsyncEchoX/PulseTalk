@@ -7,6 +7,22 @@
     @dragleave="dragging = false"
     @drop.prevent="onDrop"
   >
+    <div v-if="reply" class="attachment quoted">
+      <div class="file-info">
+        <strong>回复 {{ replyName }}</strong>
+        <span>{{ reply.type === 1 ? '[图片]' : reply.body.content }}</span>
+      </div>
+      <el-button :icon="Close" circle text aria-label="取消引用" @click="emit('clearReply')" />
+    </div>
+    <div v-if="!preview && isAiSession && imageContext" class="attachment selected-image">
+      <el-image v-if="contextUrl" :src="contextUrl" :preview-src-list="[contextUrl]" preview-teleported fit="cover" />
+      <el-icon v-else><Picture /></el-icon>
+      <div class="file-info">
+        <strong>正在追问这张图</strong>
+        <span>下一条消息会将原图再次发送给通义千问</span>
+      </div>
+      <el-button :icon="Close" circle text aria-label="取消图片追问" @click="emit('clearImageContext')" />
+    </div>
     <div v-if="preview" class="attachment">
       <el-image :src="preview" :preview-src-list="[preview]" preview-teleported fit="cover" />
       <div class="file-info">
@@ -22,7 +38,7 @@
       v-model="draft"
       ref="editor"
       :disabled="isAiSession && uploadingImage"
-      :maxlength="pendingFile ? 4000 : undefined"
+      :maxlength="pendingFile || imageContext ? 4000 : 12000"
       aria-label="消息内容"
       class="msg-textarea"
       :placeholder="placeholder"
@@ -93,11 +109,17 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { Close, Loading, Picture, Present, Promotion } from '@element-plus/icons-vue'
 
+import type { MessageResponse } from '@/types/message'
+import { useMediaUrl } from '@/composables/useMediaUrl'
+
 const props = defineProps<{
+  reply?: MessageResponse
+  replyName?: string
+  imageContext?: MessageResponse
   isAiSession: boolean
   wsConnected: boolean
   uploadingImage?: boolean
@@ -108,6 +130,8 @@ const props = defineProps<{
 const emit = defineEmits<{
   sendText: [text: string]
   openRedPacket: []
+  clearReply: []
+  clearImageContext: []
 }>()
 
 const EMOJIS = [
@@ -125,9 +149,16 @@ const preview = ref('')
 const dragging = ref(false)
 const editor = ref<HTMLTextAreaElement>()
 
+const { url: contextUrl } = useMediaUrl(
+  () => props.imageContext?.body.content,
+  () => ({ sessionId: props.imageContext?.sessionId || '', messageId: props.imageContext?.messageId })
+)
+watch(() => props.reply, (next) => { if (next) nextTick(() => editor.value?.focus()) })
+defineExpose({ focus: () => editor.value?.focus() })
 const placeholder = computed(() => {
   if (pendingFile.value) return '想了解图片中的什么？留空可直接分析'
-  return props.isAiSession ? '向脉语 AI 助手提问，或粘贴、拖入图片…' : '输入消息内容…'
+  if (props.imageContext) return '继续询问这张图里的细节…'
+  return props.isAiSession ? '向脉语 AI 提问或粘贴图片…' : '输入消息内容…'
 })
 
 function clearImage() {
@@ -256,6 +287,14 @@ function handleFileSelected(e: Event) {
   .el-image { width: 52px; height: 52px; flex: none; border-radius: 6px; }
   .file-info { flex: 1; min-width: 0; color: $text-muted; font-size: 12px; }
   strong { @include truncate; display: block; color: $text-primary; font-size: 14px; }
+}
+.quoted {
+  border-left: 3px solid $brand-primary;
+  .file-info span { @include truncate; display: block; }
+}
+.selected-image {
+  .el-image { width: 40px; height: 40px; }
+  .file-info { line-height: 1.5; }
 }
 .msg-textarea {
   display: block;

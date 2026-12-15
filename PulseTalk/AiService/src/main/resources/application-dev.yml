@@ -1,6 +1,7 @@
 spring:
   data:
     redis:
+      database: 2
       host: localhost
       port: 59000
       password: e65K4t8w2

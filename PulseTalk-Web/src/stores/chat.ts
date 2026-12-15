@@ -23,11 +23,17 @@ import {
 import type { RedPacketBody } from '@/types/redPacket'
 import { SessionType, type ChatSession } from '@/types/session'
 import {
+  assistantPreview,
   createClientMessageId,
   formatMessagePreview,
   parseTimestamp
 } from '@/utils/format'
 import { parseBigIntJson } from '@/utils/json'
+import { useDelivery } from '@/composables/useDelivery'
+import { useAssistant } from '@/composables/useAssistant'
+import { clearMediaUrlCache } from '@/composables/useMediaUrl'
+import { dropPending, savePending } from '@/utils/pending'
+import type { ControlFrame } from '@/api/conversation'
 import { useFriendStore } from '@/stores/friend'
 import { useUserStore } from '@/stores/user'
 import { useWebSocketStore } from '@/stores/websocket'
@@ -41,6 +47,58 @@ export const useChatStore = defineStore('chat', () => {
   const imageRequestTimes = new Map<string, number>()
   const imageTimers = new Map<string, number>()
   const sendingTimers = new Map<string, number>()
+
+  const assistant = useAssistant(activeSessionId, handleIncomingChatMessage, finishImageRequest)
+  const recalledIds = ref<Record<string, boolean>>({})
+  const delivery = useDelivery({
+    sessions, activeSessionId, messages: messagesMap, upsert: upsertMessageIntoList, incoming: handleIncomingChatMessage,
+    clearTimer: clearSendingTimer, restartTimer: trackSendingTimeout,
+    baseline: (sid, rows) => {
+      const session = sessions.value.find((s) => s.sessionId === sid)
+      if (!session || !rows.length) return
+      updatePreview(session, normalizeMessage(rows[0]))
+      if (activeSessionId.value === sid) {
+        for (const row of rows) upsertMessageIntoList(sid, normalizeMessage(row))
+      }
+    },
+    snapshot: (sid, rows) => {
+      const pending = (messagesMap.value[sid] || []).filter((m) => !m.messageId)
+      messagesMap.value[sid] = rows.map(normalizeMessage).sort(compareMessages)
+      for (const msg of pending) {
+        const found = rows.some((row) => msg.clientMessageId && row.clientMessageId === msg.clientMessageId &&
+          String(row.senderId) === msg.senderId)
+        if (found) {
+          clearSendingTimer(msg.clientMessageId)
+          dropPending(msg.senderId, msg.clientMessageId)
+        } else upsertMessageIntoList(sid, msg)
+      }
+      rememberHistoryCursor(sid, rows)
+      hasMoreMap.value[sid] = rows.length >= 30
+      const session = sessions.value.find((s) => s.sessionId === sid)
+      if (session && rows.length) updatePreview(session, normalizeMessage(rows[0]))
+    },
+    removed: (sid) => {
+      assistant.forget(sid)
+      delete hasMoreMap.value[sid]
+      delete historyCursors[sid]
+      delete messagesMap.value[sid]
+      sessions.value = sessions.value.filter((s) => s.sessionId !== sid)
+      if (activeSessionId.value === sid) activeSessionId.value = ''
+      clearMediaUrlCache()
+    }
+  })
+  function checkUpdates() {
+    void delivery.sync()
+    assistant.check()
+  }
+  function handleControl(frame: ControlFrame) {
+    if (frame.event.startsWith('ai.')) assistant.frame(frame)
+    else {
+      if (frame.event === 'msg.rejected' && imageRequests.value[frame.sessionId] === frame.clientMessageId)
+        finishImageRequest(frame.sessionId)
+      delivery.handle(frame)
+    }
+  }
 
   function finishImageRequest(sessionId: string) {
     window.clearTimeout(imageTimers.get(sessionId))
@@ -72,11 +130,15 @@ export const useChatStore = defineStore('chat', () => {
       sendingTimers.delete(clientMessageId)
       const list = messagesMap.value[sessionId]
       if (!list) return
-      const target = list.find((m) => m.clientMessageId === clientMessageId && m.sendStatus === 'sending')
+      const target = list.find((m) => m.clientMessageId === clientMessageId && (m.sendStatus === 'sending' || m.sendStatus === 'confirming'))
       if (target) {
-        upsertMessageIntoList(sessionId, { ...target, sendStatus: 'failed' })
+        if (useWebSocketStore().reliable) {
+          const final = target.sendStatus === 'confirming'
+          upsertMessageIntoList(sessionId, { ...target, sendStatus: 'confirming' })
+          void delivery.verify([target], final)
+        } else upsertMessageIntoList(sessionId, { ...target, sendStatus: 'failed' })
       }
-    }, 15_000)
+    }, useWebSocketStore().reliable ? 5000 : 15_000)
     sendingTimers.set(clientMessageId, timer)
   }
 
@@ -87,7 +149,7 @@ export const useChatStore = defineStore('chat', () => {
         if (m.sendStatus === 'sending') {
           clearSendingTimer(m.clientMessageId)
           changed = true
-          return { ...m, sendStatus: 'failed' as const }
+          return { ...m, sendStatus: useWebSocketStore().reliable ? 'confirming' as const : 'failed' as const }
         }
         return m
       })
@@ -126,7 +188,14 @@ export const useChatStore = defineStore('chat', () => {
     const messageId = raw.messageId != null ? String(raw.messageId) : undefined
     const isAi = senderId === AI_ASSISTANT_ID
     const localKey = messageId || raw.clientMessageId || `${senderId}_${ts}_${Math.random()}`
-    let body = raw.body
+    let body = raw.body || { content: '' }
+    if (body.replyId != null) body = { ...body, replyId: String(body.replyId) }
+    if (raw.recalled && messageId) recalledIds.value[messageId] = true
+    if (messageId && recalledIds.value[messageId]) {
+      raw = { ...raw, recalled: true, replyPreview: undefined }
+      body = { content: '' }
+    }
+    if (body.replyId && recalledIds.value[body.replyId]) raw = { ...raw, replyPreview: '原消息已撤回' }
     if (
       raw.type === MessageType.RED_PACKET &&
       body?.content?.startsWith('{') &&
@@ -174,19 +243,7 @@ export const useChatStore = defineStore('chat', () => {
       return aIsAi ? 1 : -1
     }
 
-    // 2 秒窗口内的消息优先按单调递增的 Snowflake messageId 排序，规避秒级截断/MySQL 四舍五入误差
-    if (
-      a.messageId &&
-      b.messageId &&
-      a.messageId !== b.messageId &&
-      Math.abs(a.timestamp - b.timestamp) <= 2000
-    ) {
-      if (a.messageId.length !== b.messageId.length) {
-        return a.messageId.length - b.messageId.length
-      }
-      return a.messageId.localeCompare(b.messageId)
-    }
-
+    // Match the server's (created_time, message_id) history cursor.
     if (a.timestamp !== b.timestamp) {
       return a.timestamp - b.timestamp
     }
@@ -202,6 +259,26 @@ export const useChatStore = defineStore('chat', () => {
       return aIsAi ? 1 : -1
     }
     return 0
+  }
+
+  function updatePreview(session: ChatSession, msg: ChatMessage) {
+    const prev = session.lastMessageId
+    const id = msg.messageId
+    const sameRequest = msg.clientMessageId && session.lastClientMessageId === msg.clientMessageId &&
+      msg.senderId === useUserStore().userId
+    if (!sameRequest && !(prev && prev === id)) {
+      if (session.lastTimestamp > msg.timestamp) return
+      if (session.lastTimestamp === msg.timestamp && id && prev &&
+          (id.length < prev.length || (id.length === prev.length && id < prev))) return
+    }
+    session.lastMessage = msg.recalled ? '消息已撤回'
+      : msg.senderId === AI_ASSISTANT_ID && msg.type === MessageType.TEXT
+        ? assistantPreview(msg.body?.content || '')
+        : formatMessagePreview(msg.type, msg.body?.content || '', msg.body?.redPacketWrapperText)
+    session.lastMessageTime = msg.createdTime
+    session.lastTimestamp = msg.timestamp
+    session.lastMessageId = id
+    session.lastClientMessageId = msg.clientMessageId
   }
 
   function sortSessions() {
@@ -220,7 +297,13 @@ export const useChatStore = defineStore('chat', () => {
 
   function upsertMessageIntoList(sessionId: string, incoming: ChatMessage) {
     if (incoming.sendStatus === 'sent' && incoming.clientMessageId) {
-      clearSendingTimer(incoming.clientMessageId)
+      if (incoming.senderId === useUserStore().userId) {
+        clearSendingTimer(incoming.clientMessageId)
+        dropPending(incoming.senderId, incoming.clientMessageId)
+        incoming.rawPayload = undefined
+        incoming.localImage = undefined
+        incoming.failure = undefined
+      }
     }
     const list = messagesMap.value[sessionId] ? [...messagesMap.value[sessionId]] : []
     const existingIdx = list.findIndex(
@@ -233,6 +316,7 @@ export const useChatStore = defineStore('chat', () => {
     )
     if (existingIdx >= 0) {
       const existing = list[existingIdx]
+      if (existing.recalled || (existing.messageId && !incoming.messageId && existing.sendStatus === 'sent')) return
       list[existingIdx] = {
         ...existing,
         ...incoming,
@@ -351,6 +435,8 @@ export const useChatStore = defineStore('chat', () => {
               lastMessage: prev.lastTimestamp ? prev.lastMessage : s.lastMessage,
               lastMessageTime: prev.lastMessageTime || s.lastMessageTime,
               lastTimestamp: prev.lastTimestamp || s.lastTimestamp,
+              lastMessageId: prev.lastMessageId,
+              lastClientMessageId: prev.lastClientMessageId,
               unreadCount: prev.unreadCount
             }
           : s
@@ -360,6 +446,8 @@ export const useChatStore = defineStore('chat', () => {
       const validSessionSet = new Set(sessions.value.map((s) => s.sessionId))
       Object.keys(messagesMap.value).forEach((sid) => {
         if (!validSessionSet.has(sid)) {
+          delivery.forget(sid)
+          assistant.forget(sid)
           delete messagesMap.value[sid]
           delete hasMoreMap.value[sid]
           delete historyCursors[sid]
@@ -369,9 +457,11 @@ export const useChatStore = defineStore('chat', () => {
         activeSessionId.value = ''
       }
 
-      // 并行拉取各会话最新一条历史消息以填充会话摘要
+      await delivery.sync()
+      if (initSeq !== sessionsInitSeq) return
+      // Legacy clients or an unavailable sync endpoint still have a summary fallback.
       await Promise.all(
-        sessions.value.map(async (s) => {
+        sessions.value.filter((s) => !delivery.hasCursor(s.sessionId)).map(async (s) => {
           try {
             const latest = await getHistoryMessages({
               sessionId: s.sessionId,
@@ -381,15 +471,7 @@ export const useChatStore = defineStore('chat', () => {
             if (initSeq !== sessionsInitSeq) return
             if (latest && latest.length > 0) {
               const msg = normalizeMessage(latest[0])
-              if (msg.timestamp >= (s.lastTimestamp || 0)) {
-                s.lastMessage = formatMessagePreview(
-                  msg.type,
-                  msg.body?.content || '',
-                  msg.body?.redPacketWrapperText
-                )
-                s.lastMessageTime = msg.createdTime
-                s.lastTimestamp = msg.timestamp
-              }
+              updatePreview(s, msg)
             }
           } catch {
             // 忽略历史消息拉取失败
@@ -414,7 +496,7 @@ export const useChatStore = defineStore('chat', () => {
             list.forEach((raw) => {
               const normalized = normalizeMessage(raw)
               if (
-                normalized.senderId !== uid &&
+                normalized.senderId !== uid && !normalized.recalled &&
                 (!normalized.messageId || !existingIds.has(normalized.messageId))
               ) {
                 newUnread += 1
@@ -422,15 +504,7 @@ export const useChatStore = defineStore('chat', () => {
               upsertMessageIntoList(sid, normalized)
             })
             const newest = normalizeMessage(list[list.length - 1])
-            if (session && newest.timestamp >= (session.lastTimestamp || 0)) {
-              session.lastMessage = formatMessagePreview(
-                newest.type,
-                newest.body?.content || '',
-                newest.body?.redPacketWrapperText
-              )
-              session.lastMessageTime = newest.createdTime
-              session.lastTimestamp = newest.timestamp
-            }
+            if (session) updatePreview(session, newest)
             if (session && activeSessionId.value !== sid && newUnread > 0) {
               session.unreadCount += newUnread
             }
@@ -453,12 +527,12 @@ export const useChatStore = defineStore('chat', () => {
     }
   }
 
-  async function selectSession(sessionId: string): Promise<void> {
+  async function selectSession(sessionId: string, preserveUnread = false): Promise<void> {
     if (!sessionId) return
     activeSessionId.value = sessionId
     const target = sessions.value.find((s) => s.sessionId === sessionId)
     if (target) {
-      target.unreadCount = 0
+      if (!preserveUnread) target.unreadCount = 0
       // 如果群聊没有成员名称缓存，按需拉取
       if (target.sessionType === SessionType.GROUP && !target.memberMap) {
         getSessionNicknames(sessionId)
@@ -469,6 +543,7 @@ export const useChatStore = defineStore('chat', () => {
       }
     }
 
+    if (target?.sessionType === SessionType.ROBOT) void assistant.restore(sessionId)
     const seq = ++activeFetchSeq
     const fetchStartedAt = Date.now()
     loadingMessages.value = true
@@ -484,21 +559,13 @@ export const useChatStore = defineStore('chat', () => {
       const list = (rawList || []).map(normalizeMessage).sort(compareMessages)
       const previous = messagesMap.value[sessionId] || []
       const preserved = previous.filter((m) => {
-        if (m.sendStatus === 'failed') return true
-        if (m.sendStatus === 'sending') {
-          const alreadyPersisted = list.some(
-            (h) =>
-              h.senderId === m.senderId &&
-              h.type === m.type &&
-              h.body?.content === m.body?.content &&
-              Math.abs(h.timestamp - m.timestamp) <= 15000
-          )
-          if (alreadyPersisted) {
-            clearSendingTimer(m.clientMessageId)
-            return false
-          }
-          return true
+        if (m.clientMessageId && list.some((h) =>
+          h.senderId === m.senderId && h.clientMessageId === m.clientMessageId)) {
+          clearSendingTimer(m.clientMessageId)
+          dropPending(m.senderId, m.clientMessageId)
+          return false
         }
+        if (m.sendStatus && m.sendStatus !== 'sent') return true
         // 保留拉取历史期间刚到达或刚发送的实时消息
         return m.timestamp >= fetchStartedAt - 2000
       })
@@ -526,13 +593,7 @@ export const useChatStore = defineStore('chat', () => {
       const mergedList = messagesMap.value[sessionId] || list
       if (mergedList.length > 0 && target) {
         const last = mergedList[mergedList.length - 1]
-        target.lastMessage = formatMessagePreview(
-          last.type,
-          last.body?.content || '',
-          last.body?.redPacketWrapperText
-        )
-        target.lastMessageTime = last.createdTime
-        target.lastTimestamp = last.timestamp
+        updatePreview(target, last)
       }
     } catch {
       // 错误提示已在拦截器中处理
@@ -573,7 +634,9 @@ export const useChatStore = defineStore('chat', () => {
     type: number,
     content: string,
     replyId?: string | null,
-    caption?: string
+    caption?: string,
+    reply?: ChatMessage,
+    localImage?: File
   ): boolean {
     const userStore = useUserStore()
     const wsStore = useWebSocketStore()
@@ -593,7 +656,9 @@ export const useChatStore = defineStore('chat', () => {
       body: {
         content,
         caption,
-        replyId: replyId ?? null
+        replyId: replyId ?? null,
+        imageContextMessageId: type === MessageType.TEXT && session.sessionType === SessionType.ROBOT &&
+          assistant.selectedImage.value?.sessionId === session.sessionId ? assistant.selectedImage.value.messageId : undefined
       },
       clientMessageId
     }
@@ -609,14 +674,18 @@ export const useChatStore = defineStore('chat', () => {
       nickname: userStore.userInfo?.nickname,
       avatar: userStore.userInfo?.avatar,
       body: payload.body,
+      replyPreview: reply ? (reply.type === MessageType.IMAGE ? '[图片]' : reply.body.content.slice(0, 80)) : undefined,
+      replySenderId: reply?.senderId,
       localKey: clientMessageId,
       timestamp: now,
       sendStatus: 'sending',
+      localImage,
       rawPayload: payload
     }
 
     upsertMessageIntoList(session.sessionId, optimistic)
 
+    if (wsStore.reliable) savePending(optimistic)
     const ok = wsStore.sendJson(payload)
     if (!ok) {
       optimistic.sendStatus = 'failed'
@@ -624,20 +693,22 @@ export const useChatStore = defineStore('chat', () => {
       return false
     }
 
-    // AI 会话中后端只回推 AI 回复，不回推用户提问，因此本地发送成功后即标记为 sent
-    if (session.sessionType === SessionType.ROBOT) {
+    // Legacy assistants only echo their answer. V2 always waits for the committed question.
+    if (session.sessionType === SessionType.ROBOT && !wsStore.reliable) {
       optimistic.sendStatus = 'sent'
       upsertMessageIntoList(session.sessionId, optimistic)
     } else {
       trackSendingTimeout(session.sessionId, clientMessageId)
     }
 
-    if (session.sessionType === SessionType.ROBOT && type === MessageType.IMAGE) {
+    if (!wsStore.reliable && session.sessionType === SessionType.ROBOT && type === MessageType.IMAGE) {
       trackImageRequest(session.sessionId, clientMessageId)
     }
     session.lastMessage = formatMessagePreview(type, content)
     session.lastMessageTime = '刚刚'
     session.lastTimestamp = now
+    session.lastMessageId = undefined
+    session.lastClientMessageId = clientMessageId
     sortSessions()
     return true
   }
@@ -646,12 +717,15 @@ export const useChatStore = defineStore('chat', () => {
     const current = messagesMap.value[msg.sessionId]?.find((item) => item.localKey === msg.localKey)
     if (current?.sendStatus !== 'failed' || !current.rawPayload) return false
     const wsStore = useWebSocketStore()
+    if (current.retryable === false) return false
+    if (wsStore.reliable) savePending(current)
     const ok = wsStore.sendJson(current.rawPayload)
     const session = sessions.value.find((s) => s.sessionId === msg.sessionId)
-    const isRobot = session?.sessionType === SessionType.ROBOT
+    const isRobot = session?.sessionType === SessionType.ROBOT && !wsStore.reliable
     const now = Date.now()
     const updated: ChatMessage = {
       ...current,
+      failure: undefined,
       sendStatus: ok ? (isRobot ? 'sent' : 'sending') : 'failed',
       ...(ok && isRobot ? { timestamp: now, createdTime: new Date(now).toISOString() } : {})
     }
@@ -670,20 +744,22 @@ export const useChatStore = defineStore('chat', () => {
       )
       session.lastMessageTime = '刚刚'
       session.lastTimestamp = now
+      session.lastMessageId = undefined
+      session.lastClientMessageId = current.clientMessageId
       sortSessions()
     }
     return ok
   }
 
-  async function sendImageMessage(session: ChatSession, file: File, caption?: string): Promise<boolean> {
+  async function sendImageMessage(session: ChatSession, file: File, caption?: string, reply?: ChatMessage): Promise<boolean> {
     const uid = useUserStore().userId
     if (!uid) return false
     const rawName = (file.name || 'image.png').replace(/[/\\\x00-\x1f\x7f]+/g, '_').trim() || 'image.png'
     const safeName = `chat_${uid}_${Date.now()}_${rawName}`
     const { uploadUrl, downloadUrl } = await getUploadUrl(safeName)
     await uploadFileToMinio(uploadUrl, file)
-    return sendChatMessage(session, MessageType.IMAGE, downloadUrl, null,
-      session.sessionType === SessionType.ROBOT ? caption?.trim() || undefined : undefined)
+    return sendChatMessage(session, MessageType.IMAGE, downloadUrl, reply?.messageId,
+      session.sessionType === SessionType.ROBOT ? caption?.trim() || undefined : undefined, reply, file)
   }
 
   async function sendRedPacketMessage(
@@ -731,6 +807,8 @@ export const useChatStore = defineStore('chat', () => {
     session.lastMessage = formatMessagePreview(MessageType.RED_PACKET, '', body.redPacketWrapperText)
     session.lastMessageTime = '刚刚'
     session.lastTimestamp = now
+    session.lastMessageId = msgId
+    session.lastClientMessageId = clientMessageId
     sortSessions()
   }
 
@@ -742,6 +820,14 @@ export const useChatStore = defineStore('chat', () => {
 
   function handleIncomingChatMessage(raw: MessageResponse) {
     const normalized = normalizeMessage(raw)
+    const sid = normalized.sessionId
+    const known = normalized.messageId && messagesMap.value[sid]?.some((m) => m.messageId === normalized.messageId)
+    if (normalized.recalled && normalized.messageId) {
+      clearMediaUrlCache()
+      for (const m of messagesMap.value[sid] || []) {
+        if (m.body?.replyId === normalized.messageId) m.replyPreview = '原消息已撤回'
+      }
+    } else if (useWebSocketStore().reliable) assistant.committed(normalized)
     if (normalized.senderId === AI_ASSISTANT_ID && normalized.clientMessageId &&
         imageRequests.value[normalized.sessionId] === normalized.clientMessageId) {
       finishImageRequest(normalized.sessionId)
@@ -751,14 +837,8 @@ export const useChatStore = defineStore('chat', () => {
 
     const session = sessions.value.find((s) => s.sessionId === normalized.sessionId)
     if (session) {
-      session.lastMessage = formatMessagePreview(
-        normalized.type,
-        normalized.body?.content || '',
-        normalized.body?.redPacketWrapperText
-      )
-      session.lastMessageTime = normalized.createdTime
-      session.lastTimestamp = normalized.timestamp
-      if (activeSessionId.value !== normalized.sessionId && normalized.senderId !== useUserStore().userId) {
+      updatePreview(session, normalized)
+      if (!known && !normalized.recalled && activeSessionId.value !== normalized.sessionId && normalized.senderId !== useUserStore().userId) {
         session.unreadCount += 1
       }
       sortSessions()
@@ -770,6 +850,7 @@ export const useChatStore = defineStore('chat', () => {
 
   async function syncAfterReconnect(): Promise<void> {
     await initSessions()
+    checkUpdates()
     if (activeSessionId.value) {
       await selectSession(activeSessionId.value)
     }
@@ -818,6 +899,9 @@ export const useChatStore = defineStore('chat', () => {
   }
 
   function reset() {
+    delivery.reset()
+    assistant.reset()
+    recalledIds.value = {}
     imageTimers.forEach((_, id) => finishImageRequest(id))
     sendingTimers.forEach((timer) => window.clearTimeout(timer))
     sendingTimers.clear()
@@ -851,6 +935,14 @@ export const useChatStore = defineStore('chat', () => {
     sendRedPacketMessage,
     summarizeSession,
     handleIncomingChatMessage,
+    handleControl,
+    checkUpdates,
+    recalledIds,
+    aiRuns: assistant.current,
+    aiAction: assistant.action,
+    selectedImage: assistant.selectedImage,
+    selectImage: assistant.selectImage,
+    normalizeMessage,
     handleIncomingSystemNotification,
     syncAfterReconnect,
     failPendingSendingMessages,

@@ -35,12 +35,16 @@ public class VisionChat {
     }
 
     public String chat(ChatRequest request) {
-        Turn turn = prepare(request);
+        Turn turn = prepare(request,memoryStore);
         return turn.finish(model.chat(turn.messages()));
     }
 
     public Flux<String> stream(ChatRequest request) {
-        Turn turn = prepare(request);
+        return stream(request,memoryStore);
+    }
+
+    public Flux<String> stream(ChatRequest request, ChatMemoryStore staged) {
+        Turn turn = prepare(request,staged);
         return Flux.create(sink -> streaming.chat(turn.messages(), new StreamingChatResponseHandler() {
             @Override
             public void onPartialResponse(String part) {
@@ -65,7 +69,7 @@ public class VisionChat {
         }));
     }
 
-    private Turn prepare(ChatRequest request) {
+    private Turn prepare(ChatRequest request, ChatMemoryStore memoryStore) {
         String question = request.getPrompt();
         if (question == null || question.isBlank()) question = "请描述这张图片，并提取图中的关键信息。";
         if (question.length() > 4000 || !new SafeInputGuardrail().validate(UserMessage.from(question)).failures().isEmpty()) {

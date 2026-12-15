@@ -33,4 +33,10 @@ public class MessageRequest {
 
 
     private String clientMessageId;
+
+    /** Internal transport metadata, always reset at the WebSocket boundary. */
+    private Integer protocolVersion;
+    private Long questionMessageId;
+    private Integer attempt;
+    private Long forwardSourceId;
 }

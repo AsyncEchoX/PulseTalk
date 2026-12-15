@@ -203,6 +203,23 @@ foreach ($c in $checks) {
     }
 }
 
+# Docker runs /docker-entrypoint-initdb.d only for an empty data volume.
+# Apply the same additive migration on upgrades, without resetting an existing volume.
+Write-Host "检查消息表和全文索引..." -ForegroundColor Cyan
+$migration = Join-Path $RootDir "docker/mysql/init/02-messaging.sql"
+$previousEncoding = $OutputEncoding
+try {
+    $OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+    Get-Content -LiteralPath $migration -Encoding UTF8 -Raw |
+        docker exec -i pulsetalk-mysql sh -c 'export MYSQL_PWD="$MYSQL_ROOT_PASSWORD"; exec mysql -uroot --default-character-set=utf8mb4' |
+        Out-Null
+    if ($LASTEXITCODE -ne 0) {
+        throw "消息表升级未完成。请先检查 MySQL 状态，修复后可重新运行本脚本。"
+    }
+} finally {
+    $OutputEncoding = $previousEncoding
+}
+
 # MinIO Bucket 初始化
 $minioUrl = if ($env:MINIO_URL) { $env:MINIO_URL } else { "http://127.0.0.1:$minioPort" }
 $minioAk  = if ($env:MINIO_ACCESS_KEY) { $env:MINIO_ACCESS_KEY } else { "minioadmin" }

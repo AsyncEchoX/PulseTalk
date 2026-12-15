@@ -19,5 +19,7 @@ export interface ChatSession {
   lastMessage: string
   lastMessageTime: string
   lastTimestamp: number
+  lastMessageId?: string
+  lastClientMessageId?: string
   unreadCount: number
 }

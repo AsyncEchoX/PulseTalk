@@ -6,6 +6,7 @@ spring:
     password: gK3T9n%q2M@j7Z4
   data:
     redis:
+      database: 2
       host: 120.24.145.229
       port: 59000
       password: e65K4t8w2

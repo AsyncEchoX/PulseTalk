@@ -2,6 +2,9 @@
   <div class="session-panel list-panel">
     <div class="panel-header">
       <h1>消息</h1>
+      <div class="inbox-actions">
+        <el-button text circle :icon="Clock" title="搜索聊天记录" aria-label="搜索全部聊天记录" @click="emit('search')" />
+        <el-button text circle :icon="Star" title="我的收藏" aria-label="我的收藏" @click="emit('favorites')" />
       <el-dropdown trigger="click" @command="handleAction">
         <el-button :icon="Plus" type="primary" aria-label="新建对话或群聊" title="新建对话/群聊" />
         <template #dropdown>
@@ -11,6 +14,7 @@
           </el-dropdown-menu>
         </template>
       </el-dropdown>
+      </div>
     </div>
 
     <div class="panel-search">
@@ -23,6 +27,10 @@
         :prefix-icon="Search"
       />
     </div>
+
+    <button v-if="keyword.trim()" type="button" class="full-search" @click="emit('search', keyword.trim())">
+      <el-icon><Search /></el-icon><span>在聊天记录中搜索“{{ keyword.trim() }}”</span>
+    </button>
 
     <div v-loading="chatStore.loadingSessions" class="session-list panel-items">
       <button
@@ -70,12 +78,14 @@
 <script setup lang="ts">
 import ChatAvatar from './ChatAvatar.vue'
 import { computed, ref } from 'vue'
-import { Plus, Search } from '@element-plus/icons-vue'
+import { Plus, Search, Clock, Star } from '@element-plus/icons-vue'
 import { useChatStore } from '@/stores/chat'
 import { SessionType } from '@/types/session'
 import { formatShortTime } from '@/utils/format'
 
 const emit = defineEmits<{
+  search: [keyword?: string]
+  favorites: []
   select: []
   addFriend: []
   createGroup: []
@@ -106,6 +116,14 @@ function handleAction(cmd: string) {
 <style scoped lang="scss">
 @use '@/assets/styles/variables.scss' as *;
 
+.full-search { display: flex; gap: 7px; align-items: center; padding: 10px; min-width: 0; border: none; color: $brand-primary; background: $bg-list-hover; border-radius: 9px; margin: 0 14px 6px; cursor: pointer;
+  span { @include truncate; }
+  &:hover { background: $bg-list-active; }
+}
+.inbox-actions { display: flex; align-items: center; gap: 3px;
+  .el-button { margin-left: 0; font-size: 17px; }
+  .el-dropdown { margin-left: 5px; }
+}
 .avatar-box {
   position: relative;
   flex: none;

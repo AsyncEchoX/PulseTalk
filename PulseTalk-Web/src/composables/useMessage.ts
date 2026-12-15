@@ -1,5 +1,5 @@
 import { computed } from 'vue'
-import { MessageType } from '@/types/message'
+import { MessageType, type ChatMessage } from '@/types/message'
 import type { ChatSession } from '@/types/session'
 import { useChatStore } from '@/stores/chat'
 
@@ -15,10 +15,10 @@ export function useMessage() {
     return sid ? Boolean(chatStore.hasMoreMap[sid]) : false
   })
 
-  function sendText(session: ChatSession, text: string): boolean {
+  function sendText(session: ChatSession, text: string, reply?: ChatMessage): boolean {
     const trimmed = text.trim()
     if (!trimmed) return false
-    return chatStore.sendChatMessage(session, MessageType.TEXT, trimmed)
+    return chatStore.sendChatMessage(session, MessageType.TEXT, trimmed, reply?.messageId, undefined, reply)
   }
 
   function sendEmoji(session: ChatSession, emoji: string): boolean {

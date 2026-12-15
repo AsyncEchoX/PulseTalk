@@ -26,6 +26,10 @@ public class MessageResponse {
 
 
     private String clientMessageId;
+    private Boolean recalled;
+    private String replyPreview;
+    private Long replySenderId;
+    private Long questionMessageId;
 
 
     private String nickname;
