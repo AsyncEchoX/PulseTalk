@@ -14,6 +14,10 @@ public class ChannelManager {
         USER_CHANNEL_MAP.put(userId, channel);
     }
 
+    public static Channel putUserChannel(String userId, Channel channel) {
+        return USER_CHANNEL_MAP.put(userId, channel);
+    }
+
     public static void addChannelUser(String userId, Channel channel) {
         CHANNEL_USER_MAP.put(channel, userId);
     }

@@ -62,7 +62,7 @@ public class UserIdentityFilter extends OncePerRequestFilter {
         if (path.startsWith("/actuator") || path.startsWith("/error") || path.startsWith("/api/internal/")) {
             return true;
         }
-        if (WHITELIST.stream().anyMatch(path::startsWith)) {
+        if (WHITELIST.contains(path)) {
             return true;
         }
         String token = request.getHeader("Access-Token");

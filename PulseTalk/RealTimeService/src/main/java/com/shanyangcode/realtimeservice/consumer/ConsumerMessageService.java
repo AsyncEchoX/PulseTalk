@@ -17,13 +17,20 @@ import com.shanyangcode.realtimeservice.websocket.ChannelManager;
 import io.netty.channel.Channel;
 import io.netty.channel.ChannelFutureListener;
 import io.netty.handler.codec.http.websocketx.TextWebSocketFrame;
+import jakarta.annotation.PreDestroy;
 import jakarta.annotation.Resource;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.kafka.annotation.KafkaListener;
 import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.stereotype.Service;
 
+import java.util.Date;
 import java.util.List;
+import java.util.Objects;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 
 
 @Service
@@ -44,26 +51,68 @@ public class ConsumerMessageService {
     @Resource
     private KafkaTemplate<String, String> kafkaTemplate;
 
+    private final ExecutorService aiExecutor = new ThreadPoolExecutor(
+            4, 16, 60L, TimeUnit.SECONDS,
+            new ArrayBlockingQueue<>(200),
+            r -> {
+                Thread t = new Thread(r, "ai-push-worker");
+                t.setDaemon(true);
+                return t;
+            },
+            new ThreadPoolExecutor.CallerRunsPolicy()
+    );
+
+    @PreDestroy
+    public void shutdownExecutor() {
+        aiExecutor.shutdown();
+    }
+
 
 
     @KafkaListener(topics = "push-topic", groupId = "pulse-talk-push-group-0")
     public void consume(String message) {
         MessageRequest messageRequest = JSONUtil.toBean(message, MessageRequest.class);
-        if (messageRequest.getSessionType() == SessionTypeConstant.SIGNAL_TYPE) {
+        if (messageRequest == null || messageRequest.getSessionType() == null) {
+            return;
+        }
+        Integer sessionType = messageRequest.getSessionType();
+        if (Objects.equals(sessionType, SessionTypeConstant.SIGNAL_TYPE)) {
             signalMessage(messageRequest);
-        } else if (messageRequest.getSessionType() == SessionTypeConstant.GROUP_TYPE) {
+        } else if (Objects.equals(sessionType, SessionTypeConstant.GROUP_TYPE)) {
             groupMessage(messageRequest);
-        } else if (messageRequest.getSessionType() == SessionTypeConstant.ROBOT_TYPE) {
-            aiSignalMessage(messageRequest);
+        } else if (Objects.equals(sessionType, SessionTypeConstant.ROBOT_TYPE)) {
+            aiExecutor.execute(() -> {
+                try {
+                    aiSignalMessage(messageRequest);
+                } catch (Exception e) {
+                    log.error("异步处理 AI 消息异常, messageId={}", messageRequest.getMessageId(), e);
+                }
+            });
         }
     }
 
 
     public void aiSignalMessage(MessageRequest messageRequest) {
+        if (messageRequest == null || messageRequest.getSenderId() == null) {
+            return;
+        }
+        String answer;
+        try {
+            answer = askAssistant(messageRequest);
+        } catch (UnauthorizedImageAccessException e) {
+            log.warn("拒绝未授权 AI 图片请求, messageId={}, senderId={}",
+                    messageRequest.getMessageId(), messageRequest.getSenderId());
+            return;
+        }
+
+        Date replyTime = new Date();
+        long replyMessageId = SnowflakeDynamicUtil.nextId();
+
         MessageResponse messageResponse = createMessageResponse(messageRequest);
-        messageResponse.setMessageId(SnowflakeDynamicUtil.nextId());
+        messageResponse.setMessageId(replyMessageId);
+        messageResponse.setCreatedTime(FormatDateUtil.formatDate(replyTime));
         MessageBody reply = new MessageBody();
-        reply.setContent(askAssistant(messageRequest));
+        reply.setContent(answer);
         messageResponse.setType(MessageTypeConstant.TEXT_MESSAGE);
         messageResponse.setBody(reply);
         messageResponse.setSenderId(CommonConstant.AI_ID);
@@ -71,20 +120,19 @@ public class ConsumerMessageService {
         pushMessageToUser(messageResponse, messageRequest.getSenderId());
         MessageRequest storedReply = new MessageRequest();
         BeanUtil.copyProperties(messageRequest, storedReply);
-        storedReply.setMessageId(messageResponse.getMessageId());
+        storedReply.setMessageId(replyMessageId);
+        storedReply.setCreatedTime(replyTime);
         storedReply.setSenderId(CommonConstant.AI_ID);
         storedReply.setReceiverId(messageRequest.getSenderId());
         storedReply.setBody(reply);
         storedReply.setType(MessageTypeConstant.TEXT_MESSAGE);
 
-        kafkaTemplate.send(CommonConstant.KAFKA_MESSAGE_TOPIC_STORE, JSONUtil.toJsonStr(storedReply)).whenComplete((success, failure) -> {
+        String sessionKey = messageRequest.getSessionId() != null ? messageRequest.getSessionId().toString() : null;
+        kafkaTemplate.send(CommonConstant.KAFKA_MESSAGE_TOPIC_STORE, sessionKey, JSONUtil.toJsonStr(storedReply)).whenComplete((success, failure) -> {
             if (failure != null) {
-                // 生产者生产失败
-                System.err.println("生产者生产失败: " + failure.getMessage());
-                // 记录日志、告警、补偿等
+                log.error("AI 回复落库 Kafka 投递失败: {}", failure.getMessage());
             } else {
-                // 生产者生产成功
-                System.out.println("生产者生产成功，offset: " + success.getRecordMetadata().offset());
+                log.debug("AI 回复落库 Kafka 投递成功, offset: {}", success.getRecordMetadata().offset());
             }
         });
     }
@@ -103,6 +151,12 @@ public class ConsumerMessageService {
             try {
                 input.setImage(aiImageReader.read(request));
                 input.setPrompt(request.getBody().getCaption());
+            } catch (IllegalArgumentException e) {
+                if ("无权读取图片".equals(e.getMessage())) {
+                    throw new UnauthorizedImageAccessException();
+                }
+                log.warn("AI 图片读取失败，消息 {}，原因 {}", request.getMessageId(), e.getClass().getSimpleName());
+                return "图片读取失败，请确认图片不超过 10 MB，重新上传后再试。";
             } catch (Exception e) {
                 log.warn("AI 图片读取失败，消息 {}，原因 {}", request.getMessageId(), e.getClass().getSimpleName());
                 return "图片读取失败，请确认图片不超过 10 MB，重新上传后再试。";
@@ -119,6 +173,8 @@ public class ConsumerMessageService {
         return image ? "图片分析失败，请检查图片格式或稍后重试。" : "AI 暂时无法回答，请稍后重试。";
     }
 
+    private static final class UnauthorizedImageAccessException extends RuntimeException {}
+
     public void signalMessage(MessageRequest messageRequest) {
         MessageResponse messageResponse = createMessageResponse(messageRequest);
         pushMessageToUser(messageResponse, messageRequest.getSenderId());
@@ -129,6 +185,9 @@ public class ConsumerMessageService {
 
     public void groupMessage(MessageRequest messageRequest) {
         List<Long> receiveUserIds = userServiceClient.getUserIdBySessionId(messageRequest.getSessionId());
+        if (receiveUserIds == null || receiveUserIds.isEmpty()) {
+            return;
+        }
         MessageResponse messageResponse = createMessageResponse(messageRequest);
         for (Long receiveUserId : receiveUserIds) {
             pushMessageToUser(messageResponse, receiveUserId);
@@ -138,13 +197,17 @@ public class ConsumerMessageService {
     public MessageResponse createMessageResponse(MessageRequest messageRequest) {
         MessageResponse messageResponse = new MessageResponse();
         BeanUtil.copyProperties(messageRequest, messageResponse);
-        messageResponse.setCreatedTime(FormatDateUtil.formatDate(messageRequest.getCreatedTime()));
+        Date createdTime = messageRequest.getCreatedTime() != null ? messageRequest.getCreatedTime() : new Date();
+        messageResponse.setCreatedTime(FormatDateUtil.formatDate(createdTime));
         return messageResponse;
     }
 
     public void pushMessageToUser(MessageResponse messageResponse, Long receiverId) {
+        if (receiverId == null) {
+            return;
+        }
         Channel channel = ChannelManager.getChannelByUserId(receiverId.toString());
-        if (channel != null) {
+        if (channel != null && channel.isActive()) {
             TextWebSocketFrame frame = new TextWebSocketFrame(JSONUtil.toJsonStr(messageResponse));
             channel.writeAndFlush(frame).addListener((ChannelFutureListener) future -> {
                 if (future.isSuccess()) {
@@ -154,7 +217,7 @@ public class ConsumerMessageService {
                 }
             });
         } else {
-            log.info("channel 不存在");
+            log.debug("channel 不存在或已关闭, receiverId={}", receiverId);
         }
     }
 

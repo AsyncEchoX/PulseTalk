@@ -29,6 +29,9 @@
       <template v-else-if="foundUser.status === FriendStatusEnum.NORMAL">
         <el-tag type="success">你们已经是好友</el-tag>
       </template>
+      <template v-else-if="foundUser.status === FriendStatusEnum.BLOCKED">
+        <el-tag type="danger">已拉黑该好友</el-tag>
+      </template>
       <template v-else>
         <el-input
           v-model="applyMsg"
@@ -60,6 +63,7 @@ import { useUserStore } from '@/stores/user'
 import { FriendStatusEnum, type FriendDetailVO } from '@/types/friend'
 import { getAvatarInitial } from '@/utils/format'
 
+const emit = defineEmits<{ sent: [] }>()
 const visible = defineModel<boolean>({ required: true })
 
 const userStore = useUserStore()
@@ -105,7 +109,10 @@ async function handleApply() {
   try {
     await friendStore.applyFriend(foundUser.value.userId, applyMsg.value)
     ElMessage.success('好友申请已发送')
+    emit('sent')
     visible.value = false
+  } catch {
+    // 错误提示已在拦截器处理
   } finally {
     sending.value = false
   }

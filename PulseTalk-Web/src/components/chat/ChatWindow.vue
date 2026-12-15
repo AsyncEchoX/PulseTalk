@@ -65,7 +65,7 @@
             :show-sender-name="session.sessionType === SessionType.GROUP && msg.senderId !== userStore.userId"
             :sender-name="resolveSenderName(msg.senderId, msg.nickname)"
             :sender-avatar="resolveSenderAvatar(msg.senderId, msg.avatar)"
-            @retry="retryMessage"
+            @retry="handleRetry"
             @open-red-packet="openRedPacketDetail"
           />
         </div>
@@ -117,6 +117,7 @@ import { useMessage } from '@/composables/useMessage'
 import { useChatStore } from '@/stores/chat'
 import { useUserStore } from '@/stores/user'
 import { useWebSocketStore } from '@/stores/websocket'
+import type { ChatMessage } from '@/types/message'
 import type { RedPacketBody } from '@/types/redPacket'
 import { SessionType } from '@/types/session'
 import { shouldShowTimeDivider } from '@/utils/format'
@@ -145,6 +146,8 @@ const summarizing = ref(false)
 const rpSendVisible = ref(false)
 const rpDetailVisible = ref(false)
 const activeRedPacketId = ref('')
+let pinned = true
+let loadingOlder = false
 
 function scrollToBottom() {
   nextTick(() => {
@@ -156,9 +159,20 @@ function scrollToBottom() {
 }
 
 watch(
-  () => [session.value?.sessionId, messages.value.length],
+  () => session.value?.sessionId,
   () => {
+    pinned = true
     scrollToBottom()
+  },
+  { flush: 'post' }
+)
+
+watch(
+  () => messages.value.length,
+  () => {
+    if (!loadingOlder && pinned) {
+      scrollToBottom()
+    }
   },
   { flush: 'post' }
 )
@@ -166,12 +180,11 @@ watch(
 // 图片加载或移动端切换面板会改变高度。仅在用户位于底部时跟随最新消息。
 watch(msgScrollRef, (el, _, onCleanup) => {
   if (!el) return
-  let pinned = true
   const updatePosition = () => {
     pinned = el.scrollHeight - el.clientHeight - el.scrollTop < 48
   }
   const observer = new ResizeObserver(() => {
-    if (pinned && el.clientHeight) scrollToBottom()
+    if (!loadingOlder && pinned && el.clientHeight) scrollToBottom()
   })
   observer.observe(el)
   if (messageListRef.value) observer.observe(messageListRef.value)
@@ -247,15 +260,27 @@ function openRedPacketDetail(redPacketId: string) {
   rpDetailVisible.value = true
 }
 
+function handleRetry(msg: ChatMessage) {
+  const ok = retryMessage(msg)
+  if (!ok) {
+    ElMessage.error('消息重发失败，请检查 WebSocket 连接')
+  }
+}
+
 async function handleLoadMore() {
   const el = msgScrollRef.value
   const prevHeight = el?.scrollHeight || 0
-  await loadMore()
-  nextTick(() => {
+  loadingOlder = true
+  try {
+    await loadMore()
+    await nextTick()
     if (el) {
       el.scrollTop = el.scrollHeight - prevHeight
+      pinned = el.scrollHeight - el.clientHeight - el.scrollTop < 48
     }
-  })
+  } finally {
+    loadingOlder = false
+  }
 }
 
 async function handleSummary() {

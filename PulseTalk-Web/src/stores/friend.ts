@@ -32,6 +32,7 @@ export const useFriendStore = defineStore('friend', () => {
   const applications = ref<ApplyFriendDTO[]>([])
   const loadingApplies = ref(false)
   const unreadApplyCount = ref(0)
+  let detailFetchSeq = 0
 
   async function fetchFriends(key = ''): Promise<FriendDTO[]> {
     const uid = useUserStore().userId
@@ -49,13 +50,17 @@ export const useFriendStore = defineStore('friend', () => {
   async function fetchFriendDetail(friendId: string): Promise<FriendDetailVO | null> {
     const uid = useUserStore().userId
     if (!uid || !friendId) return null
+    const seq = ++detailFetchSeq
     loadingDetail.value = true
     try {
       const detail = await getFriendDetail(uid, friendId)
+      if (seq !== detailFetchSeq) return null
       selectedFriendDetail.value = detail
       return detail
     } finally {
-      loadingDetail.value = false
+      if (seq === detailFetchSeq) {
+        loadingDetail.value = false
+      }
     }
   }
 
@@ -142,6 +147,7 @@ export const useFriendStore = defineStore('friend', () => {
   }
 
   function reset() {
+    detailFetchSeq += 1
     friends.value = []
     selectedFriendDetail.value = null
     applications.value = []

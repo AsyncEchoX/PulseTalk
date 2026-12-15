@@ -14,5 +14,5 @@ server:
   port: 8102
 
 snowflake:
-  workerId: 1
-  datacenterId: 1
+  workerId: ${SNOWFLAKE_WORKER_ID:2}
+  datacenterId: ${SNOWFLAKE_DATACENTER_ID:1}

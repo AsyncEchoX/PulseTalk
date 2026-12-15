@@ -19,12 +19,14 @@ public class AiImageReader {
     private final String prefix;
     private final MinioClient minio;
 
-    public AiImageReader(JdbcTemplate jdbc, @Value("${MINIO_URL:http://127.0.0.1:19000}") String endpoint,
-                         @Value("${MINIO_ACCESS_KEY:}") String access, @Value("${MINIO_SECRET_KEY:}") String secret) {
+    public AiImageReader(JdbcTemplate jdbc, @Value("${minio.url:${MINIO_URL:http://127.0.0.1:19000}}") String endpoint,
+                         @Value("${minio.access-key:${MINIO_ACCESS_KEY:}}") String access,
+                         @Value("${minio.secret-key:${MINIO_SECRET_KEY:}}") String secret) {
         this.jdbc = jdbc;
-        this.prefix = endpoint + "/" + CommonConstant.BUCKET_NAME + "/";
-        this.minio = access.isBlank() || secret.isBlank() ? null
-                : MinioClient.builder().endpoint(endpoint).credentials(access, secret).build();
+        String normalizedEndpoint = endpoint == null ? "" : endpoint.replaceAll("/+$", "");
+        this.prefix = normalizedEndpoint + "/" + CommonConstant.BUCKET_NAME + "/";
+        this.minio = access == null || access.isBlank() || secret == null || secret.isBlank() || normalizedEndpoint.isBlank() ? null
+                : MinioClient.builder().endpoint(normalizedEndpoint).credentials(access, secret).build();
     }
 
     public byte[] read(MessageRequest request) throws Exception {

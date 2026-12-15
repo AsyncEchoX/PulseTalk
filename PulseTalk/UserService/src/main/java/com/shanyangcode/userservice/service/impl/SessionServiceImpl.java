@@ -171,8 +171,12 @@ public class SessionServiceImpl extends ServiceImpl<SessionMapper, Session>
                 .collect(Collectors.toSet());
 
         List<Long> validMemberIds = new ArrayList<>();
+        Set<Long> seenIds = new LinkedHashSet<>();
 
         for (Long memberId : memberIds) {
+            if (memberId == null || !seenIds.add(memberId)) {
+                continue;
+            }
             if (friendIdSet.contains(memberId)) {
                 validMemberIds.add(memberId);
             } else {

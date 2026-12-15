@@ -8,6 +8,8 @@ import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelInboundHandlerAdapter;
 import io.netty.handler.codec.http.FullHttpRequest;
 import io.netty.handler.codec.http.HttpHeaderNames;
+import io.netty.util.AttributeKey;
+import io.netty.util.ReferenceCountUtil;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.lang3.StringUtils;
@@ -18,6 +20,7 @@ import org.springframework.data.redis.core.StringRedisTemplate;
 @RequiredArgsConstructor
 public class WebSocketAuthHeader extends ChannelInboundHandlerAdapter {
 
+    public static final AttributeKey<String> USER_ID_ATTR = AttributeKey.valueOf("wsUserId");
     private static final String PROTOCOL_AUTH_PREFIX = "auth.";
     private static final String SUBPROTOCOL_NAME = "pulsetalk";
 
@@ -44,35 +47,39 @@ public class WebSocketAuthHeader extends ChannelInboundHandlerAdapter {
                 }
             }
             if (authHeader == null || authHeader.isEmpty()) {
+                ReferenceCountUtil.release(msg);
                 ctx.close();
                 return;
             }
             try {
                 Claims claims = JwtUtil.parse(authHeader);
                 if (claims == null) {
+                    ReferenceCountUtil.release(msg);
                     ctx.close();
                     return;
                 }
 
                 String userId = claims.getSubject();
                 if (userId == null || userId.isEmpty()) {
+                    ReferenceCountUtil.release(msg);
                     ctx.close();
                     return;
                 }
 
                 String storedToken = stringRedisTemplate.opsForValue().get(CommonConstant.ACCESS_TOKEN_PREFIX + userId);
                 if (StringUtils.isEmpty(storedToken) || !authHeader.equals(storedToken)) {
+                    ReferenceCountUtil.release(msg);
                     ctx.close();
                     return;
                 }
 
-                // 3. 绑定用户与 channel
-                ChannelManager.addUserChannel(userId, ctx.channel());
-                ChannelManager.addChannelUser(userId, ctx.channel());
+                // 暂存鉴权通过的用户 ID，待 WebSocket 握手正式完成后再绑定到 ChannelManager
+                ctx.channel().attr(USER_ID_ATTR).set(userId);
 
                 ctx.fireChannelRead(msg);
             } catch (Exception e) {
-                // 记录日志
+                log.warn("WebSocket 握手鉴权失败: {}", e.getMessage());
+                ReferenceCountUtil.release(msg);
                 ctx.close();
             }
 

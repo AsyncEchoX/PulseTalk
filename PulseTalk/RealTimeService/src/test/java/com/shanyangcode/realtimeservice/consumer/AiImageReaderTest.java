@@ -12,7 +12,7 @@ class AiImageReaderTest {
 
     @Test
     void rejectsAnyOtherOriginOwnerOrPath() {
-        var reader = new AiImageReader(null, "http://localhost:19000", "", "");
+        var reader = new AiImageReader(null, "http://localhost:19000/", "", "");
         assertEquals("chat_42_123_截图.png", reader.checkedName(ORIGINAL, 42L));
         assertThrows(IllegalArgumentException.class, () -> reader.checkedName(ORIGINAL, 4L));
         assertThrows(IllegalArgumentException.class, () -> reader.checkedName(ORIGINAL.replace("localhost", "example.org"), 42L));

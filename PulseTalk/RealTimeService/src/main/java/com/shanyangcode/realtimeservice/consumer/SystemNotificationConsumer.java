@@ -80,44 +80,54 @@ public class SystemNotificationConsumer {
 
             // 1. 解析消息获取接收者ID和messageId（用于日志）
             Map<String, Object> notificationMap = JSONUtil.toBean(message, Map.class);
-            String messageId = (String) notificationMap.get("messageId");
-            Integer type = (Integer) notificationMap.get("type");
+            if (notificationMap == null || notificationMap.get("receiverId") == null) {
+                log.warn("系统通知缺少 receiverId，忽略消息: {}", message);
+                return;
+            }
+            Object messageIdObj = notificationMap.get("messageId");
+            String messageId = messageIdObj != null ? String.valueOf(messageIdObj) : null;
+            Object typeObj = notificationMap.get("type");
+            Integer type = typeObj instanceof Number n ? n.intValue()
+                    : (typeObj != null ? Integer.valueOf(typeObj.toString()) : null);
             Long receiverId = Long.parseLong(notificationMap.get("receiverId").toString());
 
             // 2. 获取用户的WebSocket Channel（使用静态方法）
             Channel channel = ChannelManager.getChannelByUserId(String.valueOf(receiverId));
 
-            // 3. 转发完整消息
-            TextWebSocketFrame frame = new TextWebSocketFrame(message);
-
-            channel.writeAndFlush(frame).addListener((ChannelFutureListener) future -> {
-                if (future.isSuccess()) {
-                    log.info("系统通知推送成功，messageId: {}, receiverId: {}, type: {}",
-                            messageId, receiverId, type);
-                } else {
-                    log.error("系统通知推送失败，messageId: {}, receiverId: {}, type: {}, 错误: {}",
-                            messageId, receiverId, type,
-                            future.cause() != null ? future.cause().getMessage() : "未知错误");
-                }
-            });
-
-            // 4. 发送到Kafka进行持久化
-            log.info("用户离线，系统通知发送到Kafka进行持久化，messageId: {}, receiverId: {}, type: {}",
-                    messageId, receiverId, type);
-
-            kafkaTemplate.send(CommonConstant.KAFKA_STORE_NOTIFICATION_TOPIC, message).whenComplete((result, ex) -> {
-                if (ex == null) {
-                    log.info("系统通知持久化消息发送成功，messageId: {}, receiverId: {}, type: {}",
-                            messageId, receiverId, type);
-                } else {
-                    log.error("系统通知持久化消息发送失败，messageId: {}, receiverId: {}, type: {}, 错误: {}",
-                            messageId, receiverId, type, ex.getMessage());
-                }
-            });
-
+            // 3. 在线则推送，离线或推送失败再发送到Kafka持久化
+            if (channel != null && channel.isActive()) {
+                TextWebSocketFrame frame = new TextWebSocketFrame(message);
+                channel.writeAndFlush(frame).addListener((ChannelFutureListener) future -> {
+                    if (future.isSuccess()) {
+                        log.info("系统通知推送成功，messageId: {}, receiverId: {}, type: {}",
+                                messageId, receiverId, type);
+                    } else {
+                        log.error("系统通知推送失败，转存离线通知，messageId: {}, receiverId: {}, type: {}, 错误: {}",
+                                messageId, receiverId, type,
+                                future.cause() != null ? future.cause().getMessage() : "未知错误");
+                        persistOfflineNotification(message, messageId, receiverId, type);
+                    }
+                });
+            } else {
+                log.info("用户离线，系统通知发送到Kafka进行持久化，messageId: {}, receiverId: {}, type: {}",
+                        messageId, receiverId, type);
+                persistOfflineNotification(message, messageId, receiverId, type);
+            }
 
         } catch (Exception e) {
             log.error("处理系统通知消息失败，消息: {}, 错误: {}", message, e.getMessage(), e);
         }
+    }
+
+    private void persistOfflineNotification(String message, String messageId, Long receiverId, Integer type) {
+        kafkaTemplate.send(CommonConstant.KAFKA_STORE_NOTIFICATION_TOPIC, message).whenComplete((result, ex) -> {
+            if (ex == null) {
+                log.info("系统通知持久化消息发送成功，messageId: {}, receiverId: {}, type: {}",
+                        messageId, receiverId, type);
+            } else {
+                log.error("系统通知持久化消息发送失败，messageId: {}, receiverId: {}, type: {}, 错误: {}",
+                        messageId, receiverId, type, ex.getMessage());
+            }
+        });
     }
 }

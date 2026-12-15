@@ -42,13 +42,14 @@
           </button>
 
           <!-- 图片消息 -->
-          <div v-if="message.type === MessageType.IMAGE" class="image-bubble">
+          <div v-if="message.type === MessageType.IMAGE" class="image-bubble" @pointerenter="refreshIfExpired">
             <el-image
-              :src="imageUrl"
+              :src="imageUrl || undefined"
               :preview-src-list="imageUrl ? [imageUrl] : []"
               fit="cover"
               class="chat-img"
               preview-teleported
+              @load="onImageLoad"
               @error="retrySignedUrl"
               @show="refreshIfExpired"
             >
@@ -94,6 +95,7 @@ import { AI_ASSISTANT_ID } from '@/config/demoAccounts'
 import { useMediaUrl } from '@/composables/useMediaUrl'
 import { MessageType, type ChatMessage } from '@/types/message'
 import { formatDividerTime } from '@/utils/format'
+import { parseBigIntJson } from '@/utils/json'
 
 const props = defineProps<{
   message: ChatMessage
@@ -112,22 +114,22 @@ const emit = defineEmits<{
 
 const isAiSender = computed(() => props.message.senderId === AI_ASSISTANT_ID)
 
-const { url: imageUrl, retrySignedUrl, refreshIfExpired } = useMediaUrl(
+const { url: imageUrl, retrySignedUrl, refreshIfExpired, onImageLoad } = useMediaUrl(
   () => props.message.type === MessageType.IMAGE ? props.message.body?.content : undefined,
   () => ({ sessionId: props.message.sessionId, messageId: props.message.messageId })
 )
 
 const redPacketInfo = computed(() => {
   const body = props.message.body
-  let redPacketId = body?.redPacketId || ''
+  let redPacketId = body?.redPacketId ? String(body.redPacketId) : ''
   let wrapperText = body?.redPacketWrapperText || '恭喜发财，大吉大利'
   if (!redPacketId && body?.content && body.content.startsWith('{')) {
     try {
-      const parsed = JSON.parse(body.content) as {
+      const parsed = parseBigIntJson<{
         redPacketId?: string
         redPacketWrapperText?: string
-      }
-      redPacketId = parsed.redPacketId || ''
+      }>(body.content)
+      redPacketId = parsed.redPacketId ? String(parsed.redPacketId) : ''
       wrapperText = parsed.redPacketWrapperText || wrapperText
     } catch {
       // ignore

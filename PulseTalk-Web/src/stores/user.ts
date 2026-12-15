@@ -31,7 +31,7 @@ export const useUserStore = defineStore('user', () => {
   const loggingIn = ref(false)
 
   const isLoggedIn = computed(() => Boolean(accessToken.value && userInfo.value?.userId))
-  const userId = computed(() => userInfo.value?.userId || '')
+  const userId = computed(() => (userInfo.value?.userId != null ? String(userInfo.value.userId) : ''))
 
   async function login(payload: UserLoginPasswordRequest): Promise<LoginAndRegisterResponse> {
     loggingIn.value = true
@@ -100,15 +100,26 @@ export const useUserStore = defineStore('user', () => {
 
   async function changeAvatar(file: File): Promise<string> {
     if (!userId.value) throw new Error('用户未登录')
-    const safeName = `${userId.value}_${Date.now()}_${file.name}`
+    const rawName = (file.name || 'avatar.png').replace(/[/\\\x00-\x1f\x7f]+/g, '_').trim() || 'avatar.png'
+    const safeName = `${userId.value}_${Date.now()}_${rawName}`
     const { uploadUrl, downloadUrl } = await getUploadUrl(safeName)
     await uploadFileToMinio(uploadUrl, file)
-    await updateAvatar({ uri: downloadUrl, userId: userId.value })
+    const ok = await updateAvatar({ uri: downloadUrl, userId: userId.value })
+    if (!ok) {
+      throw new Error('头像更新失败')
+    }
     if (userInfo.value) {
       userInfo.value = { ...userInfo.value, avatar: downloadUrl }
       setStoredUser(userInfo.value)
     }
     return downloadUrl
+  }
+
+  function clearOfflineTime() {
+    if (userInfo.value && userInfo.value.offlineTime != null) {
+      userInfo.value = { ...userInfo.value, offlineTime: null }
+      setStoredUser(userInfo.value)
+    }
   }
 
   async function getLatestNettyUri(): Promise<string> {
@@ -144,6 +155,7 @@ export const useUserStore = defineStore('user', () => {
     logout,
     refreshProfile,
     changeAvatar,
+    clearOfflineTime,
     getLatestNettyUri,
     syncTokenFromStorage
   }

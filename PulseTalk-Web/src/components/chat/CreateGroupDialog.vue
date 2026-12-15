@@ -1,6 +1,6 @@
 <template>
   <el-dialog v-model="visible" title="发起群聊" width="440px" destroy-on-close>
-    <div v-if="friendStore.loadingFriends" v-loading="true" class="loading-friends" />
+    <div v-if="loadingList" v-loading="true" class="loading-friends" />
     <div v-else-if="normalFriends.length === 0" class="empty-wrap">
       <el-empty description="暂无可邀请的好友，请先添加好友" :image-size="60" />
     </div>
@@ -37,28 +37,43 @@
 import MediaAvatar from '@/components/MediaAvatar.vue'
 import { computed, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
+import { getFriendList } from '@/api'
 import { useChatStore } from '@/stores/chat'
 import { useFriendStore } from '@/stores/friend'
-import { FriendStatusEnum } from '@/types/friend'
+import { useUserStore } from '@/stores/user'
+import { FriendStatusEnum, type FriendDTO } from '@/types/friend'
 import { SessionType } from '@/types/session'
 import { getAvatarInitial } from '@/utils/format'
 
 const emit = defineEmits<{ created: [] }>()
 const visible = defineModel<boolean>({ required: true })
 
+const userStore = useUserStore()
 const friendStore = useFriendStore()
 const chatStore = useChatStore()
 const selectedIds = ref<string[]>([])
 const creating = ref(false)
+const loadingList = ref(false)
+const localFriends = ref<FriendDTO[]>([])
 
 const normalFriends = computed(() =>
-  friendStore.friends.filter((f) => f.status === FriendStatusEnum.NORMAL)
+  localFriends.value.filter((f) => f.status === FriendStatusEnum.NORMAL)
 )
 
-watch(visible, (open) => {
+watch(visible, async (open) => {
   if (open) {
     selectedIds.value = []
-    friendStore.fetchFriends()
+    const uid = userStore.userId
+    if (!uid) return
+    loadingList.value = true
+    try {
+      const page = await getFriendList(uid, 1, 100, '')
+      localFriends.value = page.list || []
+    } catch {
+      localFriends.value = []
+    } finally {
+      loadingList.value = false
+    }
   }
 })
 
@@ -81,6 +96,8 @@ async function submit() {
     emit('created')
     ElMessage.success('群聊创建成功')
     visible.value = false
+  } catch {
+    // 错误提示已在拦截器处理
   } finally {
     creating.value = false
   }

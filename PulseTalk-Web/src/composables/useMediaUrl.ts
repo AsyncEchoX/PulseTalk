@@ -2,6 +2,51 @@ import { ref, watch } from 'vue'
 import { getMediaReadUrl } from '@/api/user'
 
 const privateImage = /^https?:\/\/[^/]+\/+pulsetalk\//i
+const EXPIRY_MARGIN_MS = 15_000
+
+interface CachedUrl {
+  url: string
+  expiresAt: number
+}
+
+const urlCache = new Map<string, CachedUrl>()
+const inflightRequests = new Map<string, Promise<CachedUrl | null>>()
+
+export function clearMediaUrlCache() {
+  urlCache.clear()
+  inflightRequests.clear()
+}
+
+function cacheKey(source: string, sessionId?: string, messageId?: string) {
+  return `${source}|${sessionId ?? ''}|${messageId ?? ''}`
+}
+
+async function fetchSignedUrl(
+  source: string,
+  sessionId?: string,
+  messageId?: string
+): Promise<CachedUrl | null> {
+  const key = cacheKey(source, sessionId, messageId)
+  const existing = inflightRequests.get(key)
+  if (existing) return existing
+
+  const task = getMediaReadUrl(source, sessionId, messageId)
+    .then((signed) => {
+      if (!signed?.url) return null
+      const entry: CachedUrl = {
+        url: signed.url,
+        expiresAt: Date.now() + signed.expiresInSeconds * 1000
+      }
+      urlCache.set(key, entry)
+      return entry
+    })
+    .finally(() => {
+      inflightRequests.delete(key)
+    })
+
+  inflightRequests.set(key, task)
+  return task
+}
 
 export function useMediaUrl(
   reference: () => string | null | undefined,
@@ -10,56 +55,115 @@ export function useMediaUrl(
   const url = ref('')
   let expiresAt = 0
   let retriedImageError = false
-  let refresh: (() => void) | undefined
+  let lastSource: string | null | undefined
+  let currentSessionId: string | undefined
+  let currentMessageId: string | undefined
+  let refresh: ((force?: boolean) => void) | undefined
 
-  watch([reference, () => scope?.().sessionId, () => scope?.().messageId], ([source, sessionId, messageId], _, onCleanup) => {
-    const managed = source && privateImage.test(source)
-    url.value = managed ? '' : (source ?? '')
-    expiresAt = 0
-    retriedImageError = false
-    refresh = undefined
-    if (!source || !managed) return
+  watch(
+    [reference, () => scope?.().sessionId, () => scope?.().messageId],
+    ([source, sessionId, messageId], _, onCleanup) => {
+      const sourceChanged = source !== lastSource
+      lastSource = source
+      currentSessionId = sessionId
+      currentMessageId = messageId
 
-    let active = true
-    let pending = false
-    onCleanup(() => { active = false })
+      const managed = source && privateImage.test(source)
+      if (!source || !managed) {
+        url.value = source ?? ''
+        expiresAt = 0
+        retriedImageError = false
+        refresh = undefined
+        return
+      }
 
-    async function resolve(source: string) {
-      // WebSocket 推送可能先于 Kafka 消费入库。在实时图片到达时短暂等待消息引用可查。
-      const delays = messageId ? [0, 150, 400, 1000] : [0]
-      for (const delay of delays) {
-        if (delay) await new Promise((done) => window.setTimeout(done, delay))
-        if (!active) return
-        const signed = await getMediaReadUrl(source, sessionId, messageId)
-        if (!active) return
-        if (signed?.url) {
-          url.value = signed.url
-          expiresAt = Date.now() + signed.expiresInSeconds * 1000
-          return
+      // 同一张图片刚上传时已有有效预签名 URL，仅补齐 messageId 时不清空已加载视图
+      if (!sourceChanged && url.value && expiresAt && Date.now() < expiresAt - EXPIRY_MARGIN_MS) {
+        return
+      }
+
+      const key = cacheKey(source, sessionId, messageId)
+      const cached = urlCache.get(key)
+      if (cached && Date.now() < cached.expiresAt - EXPIRY_MARGIN_MS) {
+        url.value = cached.url
+        expiresAt = cached.expiresAt
+        retriedImageError = false
+      } else {
+        url.value = ''
+        expiresAt = 0
+        retriedImageError = false
+      }
+
+      let active = true
+      let pending = false
+      onCleanup(() => {
+        active = false
+      })
+
+      async function resolve(targetSource: string, force = false) {
+        const sid = currentSessionId
+        const mid = currentMessageId
+        const targetKey = cacheKey(targetSource, sid, mid)
+        if (!force) {
+          const hit = urlCache.get(targetKey)
+          if (hit && Date.now() < hit.expiresAt - EXPIRY_MARGIN_MS) {
+            url.value = hit.url
+            expiresAt = hit.expiresAt
+            return
+          }
+        } else {
+          urlCache.delete(targetKey)
+        }
+
+        // WebSocket 推送可能先于 Kafka 消费入库。在实时图片到达时短暂等待消息引用可查。
+        const delays = mid ? [0, 150, 400, 1000] : [0]
+        for (const delay of delays) {
+          if (delay) await new Promise((done) => window.setTimeout(done, delay))
+          if (!active) return
+          const entry = await fetchSignedUrl(targetSource, sid, mid)
+          if (!active) return
+          if (entry?.url) {
+            url.value = entry.url
+            expiresAt = entry.expiresAt
+            retriedImageError = false
+            return
+          }
         }
       }
-    }
 
-    refresh = () => {
-      if (pending) return
-      pending = true
-      void resolve(source).catch(() => {}).finally(() => { pending = false })
-    }
-    refresh()
-  }, { immediate: true })
+      refresh = (force = false) => {
+        if (pending) return
+        pending = true
+        void resolve(source, force)
+          .catch(() => {})
+          .finally(() => {
+            pending = false
+          })
+      }
+
+      if (!url.value) {
+        refresh(false)
+      }
+    },
+    { immediate: true }
+  )
+
+  function onImageLoad() {
+    retriedImageError = false
+  }
 
   function retrySignedUrl() {
-    if (!expiresAt || retriedImageError) return
+    if (retriedImageError) return
     retriedImageError = true
-    refresh?.()
+    refresh?.(true)
   }
 
   function refreshIfExpired() {
-    if (expiresAt && Date.now() >= expiresAt - 1000) {
+    if (!expiresAt || Date.now() >= expiresAt - EXPIRY_MARGIN_MS) {
       retriedImageError = false
-      refresh?.()
+      refresh?.(true)
     }
   }
 
-  return { url, retrySignedUrl, refreshIfExpired }
+  return { url, retrySignedUrl, refreshIfExpired, onImageLoad }
 }

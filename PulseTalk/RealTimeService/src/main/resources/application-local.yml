@@ -34,3 +34,8 @@ spring:
 
 netty:
   port: ${NETTY_PORT:19101}
+
+minio:
+  url: ${MINIO_URL:http://127.0.0.1:19000}
+  access-key: ${MINIO_ACCESS_KEY:minioadmin}
+  secret-key: ${MINIO_SECRET_KEY:minioadmin123}

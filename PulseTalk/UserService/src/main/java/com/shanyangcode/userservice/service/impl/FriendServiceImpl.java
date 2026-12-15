@@ -267,8 +267,8 @@ public class FriendServiceImpl extends ServiceImpl<FriendMapper, Friend> impleme
         Long userId = parseUserId(userId1);
         validateUserId(userId);
 
-        int pageNum = pageRequest.getPageNum();
-        int pageSize = pageRequest.getPageSize();
+        int pageNum = Math.max(1, pageRequest.getPageNum());
+        int pageSize = Math.min(Math.max(1, pageRequest.getPageSize()), 200);
 
         // 1. 查询好友关系列表（使用Lambda Wrapper）
         LambdaQueryWrapper<Friend> friendWrapper = new LambdaQueryWrapper<>();

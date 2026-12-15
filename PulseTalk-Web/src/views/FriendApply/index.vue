@@ -73,7 +73,7 @@
         />
       </div>
     </div>
-    <AddFriendDialog v-model="addFriendVisible" />
+    <AddFriendDialog v-model="addFriendVisible" @sent="refreshAll" />
   </div>
 </template>
 

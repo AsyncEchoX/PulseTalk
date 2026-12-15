@@ -18,10 +18,13 @@ import jakarta.annotation.PreDestroy;
 import lombok.RequiredArgsConstructor;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.context.annotation.DependsOn;
 import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.kafka.core.KafkaTemplate;
 
 @Configuration
+@DependsOn("snowflakeDynamicUtil")
 @RequiredArgsConstructor
 public class NettyService {
 
@@ -37,6 +40,8 @@ public class NettyService {
     private final StringRedisTemplate stringRedisTemplate;
 
     private final KafkaTemplate<String, String> kafkaTemplate;
+
+    private final JdbcTemplate jdbcTemplate;
 
     @PostConstruct
     public void start() throws InterruptedException {
@@ -55,12 +60,12 @@ public class NettyService {
                     @Override
                     protected void initChannel(SocketChannel socketChannel) throws Exception {
                         ChannelPipeline channelPipeline = socketChannel.pipeline();
-                        channelPipeline.addLast(new IdleStateHandler(600000, 0, 0));
+                        channelPipeline.addLast(new IdleStateHandler(90, 0, 0));
                         channelPipeline.addLast(new HttpServerCodec());
                         channelPipeline.addLast(new HttpObjectAggregator(65536));
                         channelPipeline.addLast(new WebSocketAuthHeader(stringRedisTemplate));
                         channelPipeline.addLast(new WebSocketServerProtocolHandler("/ws/netty", "pulsetalk", true));
-                        channelPipeline.addLast(new WebSocketHandel(kafkaTemplate, stringRedisTemplate));
+                        channelPipeline.addLast(new WebSocketHandel(kafkaTemplate, stringRedisTemplate, jdbcTemplate));
                     }
                 });
         serverBootstrap.bind(port).sync();

@@ -53,11 +53,14 @@ public class CanalConfig {
         CanalConnector connector = CanalConnectors.newSingleConnector(new InetSocketAddress(canalHost, canalPort), destination, username, password);
         log.info("尝试连接 Canal 服务端: {}:{}", canalHost, canalPort);
 
-
-        connector.connect();
-        log.info("Canal 连接成功，destination={}", destination);
-        connector.subscribe(filter);
-        connector.rollback();
+        try {
+            connector.connect();
+            log.info("Canal 连接成功，destination={}", destination);
+            connector.subscribe(filter);
+            connector.rollback();
+        } catch (Exception e) {
+            log.warn("Canal 启动阶段初始化连接失败（将在后台线程自动重试）: {}:{} - {}", canalHost, canalPort, e.getMessage());
+        }
 
         return connector;
     }

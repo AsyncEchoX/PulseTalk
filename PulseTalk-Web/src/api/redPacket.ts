@@ -21,11 +21,15 @@ export function sendRedPacket(data: RedPacketSendRequest): Promise<RedPacketSend
 /**
  * 领取红包
  */
-export function receiveRedPacket(data: RedPacketReceiveRequest): Promise<ReceiveResultVO> {
+export function receiveRedPacket(
+  data: RedPacketReceiveRequest,
+  silentError = false
+): Promise<ReceiveResultVO> {
   return request<ReceiveResultVO>({
     url: '/api/chat/redPacket/receive',
     method: 'POST',
-    data
+    data,
+    silentError
   })
 }
 

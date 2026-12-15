@@ -83,11 +83,24 @@ public class AiChatController {
 
     @PostMapping("/insert")
     public String insertKnowledge(@RequestBody KnowledgeRequest knowledgeRequest) {
+        if (knowledgeRequest == null
+                || knowledgeRequest.getQuestion() == null || knowledgeRequest.getQuestion().isBlank()
+                || knowledgeRequest.getAnswer() == null || knowledgeRequest.getAnswer().isBlank()) {
+            return "插入失败：问题和答案不能为空";
+        }
+        String sourceName = (knowledgeRequest.getSourceName() != null && !knowledgeRequest.getSourceName().isBlank())
+                ? knowledgeRequest.getSourceName().trim()
+                : TARGET_FILENAME;
+        if (sourceName.contains("/") || sourceName.contains("\\")
+                || sourceName.contains("..") || sourceName.indexOf('\0') >= 0) {
+            return "插入失败：非法的来源文件名";
+        }
+
         // 1. 格式化内容
         String formattedContent = String.format("### Q：%s\n\nA：%s", knowledgeRequest.getQuestion(), knowledgeRequest.getAnswer());
 
         // 2. 写入物理文件 (PulseTalk.md)
-        boolean writeSuccess = appendToFile(formattedContent, knowledgeRequest.getSourceName());
+        boolean writeSuccess = appendToFile(formattedContent, sourceName);
         if (!writeSuccess) {
             return "插入失败：无法写入本地文件";
         }
@@ -95,7 +108,6 @@ public class AiChatController {
         // 3. 存入向量数据库 (RAG)
         try {
             // 设置来源元数据
-            String sourceName = (knowledgeRequest.getSourceName() != null) ? knowledgeRequest.getSourceName() : TARGET_FILENAME;
             Metadata metadata = Metadata.from("file_name", sourceName);
 
             // 创建文档并 Embedding
@@ -103,7 +115,7 @@ public class AiChatController {
             embeddingStoreIngestor.ingest(document);
 
             log.info("RAG - 新增知识点成功: {}", knowledgeRequest.getQuestion());
-            return "插入成功：已同步至 " + knowledgeRequest.getSourceName() + " 及向量数据库";
+            return "插入成功：已同步至 " + sourceName + " 及向量数据库";
         } catch (Exception e) {
             log.error("RAG - 向量化失败", e);
             return "插入部分成功：文件已写入，但向量库更新失败";
@@ -114,9 +126,13 @@ public class AiChatController {
 
     private synchronized boolean appendToFile(String content, String sourceName) {
         try {
-            // 拼接完整路径
-            Path filePath = Paths.get(docsPath, sourceName);
-            log.info("文件实际写入位置: {}", filePath.toAbsolutePath());
+            Path baseDir = Paths.get(docsPath).toAbsolutePath().normalize();
+            Path filePath = baseDir.resolve(sourceName).normalize();
+            if (!filePath.startsWith(baseDir) || !filePath.getParent().equals(baseDir)) {
+                log.warn("RAG - 拒绝写入越界路径: {}", sourceName);
+                return false;
+            }
+            log.info("文件实际写入位置: {}", filePath);
             // 如果文件不存在，先创建
             if (!Files.exists(filePath)) {
                 Files.createDirectories(filePath.getParent());
@@ -143,6 +159,11 @@ public class AiChatController {
 
     @GetMapping("/summary")
     public String chatSummary(@RequestParam String historyLog) {
+        return aiChat.chatSummary(historyLog);
+    }
+
+    @PostMapping("/summary")
+    public String chatSummaryPost(@RequestBody String historyLog) {
         return aiChat.chatSummary(historyLog);
     }
 }

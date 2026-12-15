@@ -3,6 +3,7 @@ package com.shanyangcode.offlinedataservice.client;
 
 import com.shanyangcode.common.utils.ImageMessageStorage;
 import java.text.SimpleDateFormat;
+import java.time.Duration;
 import java.util.*;
 
 import com.alibaba.fastjson2.JSON;
@@ -15,10 +16,11 @@ import com.shanyangcode.common.constant.CommonConstant;
 import com.shanyangcode.common.model.dto.MessageBody;
 import com.shanyangcode.common.model.vo.MessageResponse;
 
-import jakarta.annotation.Resource;
-import lombok.AllArgsConstructor;
+import jakarta.annotation.PreDestroy;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.lang3.StringUtils;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.CommandLineRunner;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.dao.DataAccessException;
@@ -29,17 +31,25 @@ import org.springframework.stereotype.Component;
 
 @Component
 @ConditionalOnProperty(prefix = "canal", name = "enabled", havingValue = "true", matchIfMissing = true)
-@AllArgsConstructor
 @Slf4j
 @SuppressWarnings("BusyWait")
 public class CanalClient implements CommandLineRunner {
 
-    @Resource
-    private CanalConnector canalConnector;
+    private final CanalConnector canalConnector;
+    private final StringRedisTemplate stringRedisTemplate;
 
+    @Value("${canal.filter:.*\\..*}")
+    private String canalFilter = ".*\\..*";
 
-    @Resource
-    private StringRedisTemplate stringRedisTemplate;
+    private volatile boolean running = true;
+    private volatile boolean needReconnect = false;
+    private volatile Thread workerThread;
+
+    @Autowired
+    public CanalClient(CanalConnector canalConnector, StringRedisTemplate stringRedisTemplate) {
+        this.canalConnector = canalConnector;
+        this.stringRedisTemplate = stringRedisTemplate;
+    }
 
     private static final int MAX_RETRY_TIMES = 5; // 发生错误后最大重试次数
 
@@ -51,11 +61,42 @@ public class CanalClient implements CommandLineRunner {
 
     private static final long IDLE_CHECK_INTERVAL = 5000; // 5秒检查一次空闲状态
     // 需要监听的表名集合
-    private static final Set<String> MONITOR_TABLES = Set.of("pulsetalk.message");
+    static final Set<String> MONITOR_TABLES = Set.of("pulsetalk.message");
 
     @Override
     public void run(String... args) {
-        new Thread(this::process).start();
+        Thread thread = new Thread(this::process, "canal-client-worker");
+        thread.setDaemon(true);
+        this.workerThread = thread;
+        thread.start();
+    }
+
+    @PreDestroy
+    public void stop() {
+        running = false;
+        Thread thread = workerThread;
+        if (thread != null) {
+            thread.interrupt();
+        }
+        try {
+            if (canalConnector != null) {
+                canalConnector.disconnect();
+            }
+        } catch (Exception e) {
+            log.warn("关闭 Canal 连接时出现异常: {}", e.getMessage());
+        }
+    }
+
+    boolean isNeedReconnect() {
+        return needReconnect;
+    }
+
+    static boolean isMonitoredTable(String schemaName, String tableName) {
+        if (schemaName == null || tableName == null) {
+            return false;
+        }
+        String fullTableName = (schemaName + "." + tableName).toLowerCase(Locale.ROOT);
+        return MONITOR_TABLES.contains(fullTableName);
     }
 
 
@@ -67,70 +108,87 @@ public class CanalClient implements CommandLineRunner {
         long retryDelay = INITIAL_RETRY_DELAY;
         long lastActiveTime = System.currentTimeMillis();
 
-        while (true) {
-            try {
-                // 检查连接状态
-                if (!canalConnector.checkValid()) {
-                    reconnectCanal();
-                    retryTimes = 0;
-                    retryDelay = INITIAL_RETRY_DELAY;
-                    lastActiveTime = System.currentTimeMillis();
-                }
-
-                // 检查是否需要发送心跳
-                long currentTime = System.currentTimeMillis();
-                if (currentTime - lastActiveTime > HEARTBEAT_INTERVAL) {
-                    sendHeartbeat();
-                    lastActiveTime = currentTime;
-                    continue;
-                }
-
-                Message message = canalConnector.getWithoutAck(batchSize);
-                long batchId = message.getId();
-                int size = message.getEntries().size();
-
-                if (batchId == -1 || size == 0) {
-                    // 没有数据时短暂休眠，避免CPU空转
-                    Thread.sleep(IDLE_CHECK_INTERVAL);
-                    continue;
-                }
-
-                lastActiveTime = System.currentTimeMillis(); // 更新最后活跃时间
-
+        try {
+            while (running) {
                 try {
-                    handleMessage(message.getEntries());
-                    canalConnector.ack(batchId);
-                    retryTimes = 0;
-                    retryDelay = INITIAL_RETRY_DELAY;
-                } catch (Exception e) {
-                    log.error("处理消息内容出错，尝试回滚", e);
-                    safeRollback(batchId);
-                    throw e;
-                }
+                    // 检查连接状态（SimpleCanalConnector.checkValid() 固定返回 true，必须配合 needReconnect 标志）
+                    if (needReconnect || !canalConnector.checkValid()) {
+                        reconnectCanal();
+                        needReconnect = false;
+                        retryTimes = 0;
+                        retryDelay = INITIAL_RETRY_DELAY;
+                        lastActiveTime = System.currentTimeMillis();
+                    }
 
-            } catch (Exception e) {
-                log.error("处理canal消息出错", e);
+                    // 检查是否需要发送心跳
+                    long currentTime = System.currentTimeMillis();
+                    if (currentTime - lastActiveTime > HEARTBEAT_INTERVAL) {
+                        sendHeartbeat();
+                        lastActiveTime = currentTime;
+                        continue;
+                    }
 
-                if (retryTimes++ >= MAX_RETRY_TIMES) {
-                    log.error("达到最大重试次数{}，等待后重新尝试", MAX_RETRY_TIMES);
-                    retryTimes = 0;
+                    Message message = canalConnector.getWithoutAck(batchSize);
+                    long batchId = message.getId();
+                    int size = message.getEntries().size();
+
+                    if (batchId == -1 || size == 0) {
+                        // 没有数据时短暂休眠，避免CPU空转
+                        Thread.sleep(IDLE_CHECK_INTERVAL);
+                        continue;
+                    }
+
+                    lastActiveTime = System.currentTimeMillis(); // 更新最后活跃时间
+
                     try {
-                        Thread.sleep(MAX_RETRY_DELAY);
+                        handleMessage(message.getEntries());
+                        canalConnector.ack(batchId);
+                        retryTimes = 0;
+                        retryDelay = INITIAL_RETRY_DELAY;
+                    } catch (Exception e) {
+                        log.error("处理消息内容出错，尝试回滚", e);
+                        safeRollback(batchId);
+                        throw e;
+                    }
+
+                } catch (InterruptedException e) {
+                    if (!running) {
+                        Thread.currentThread().interrupt();
+                        break;
+                    }
+                } catch (Exception e) {
+                    needReconnect = true;
+                    log.error("处理canal消息出错", e);
+
+                    if (retryTimes++ >= MAX_RETRY_TIMES) {
+                        log.error("达到最大重试次数{}，等待后重新尝试", MAX_RETRY_TIMES);
+                        retryTimes = 0;
+                        try {
+                            Thread.sleep(MAX_RETRY_DELAY);
+                        } catch (InterruptedException ex) {
+                            Thread.currentThread().interrupt();
+                            break;
+                        }
+                        continue;
+                    }
+
+                    long sleepTime = Math.min(retryDelay * 2, MAX_RETRY_DELAY);
+                    log.warn("{}秒后尝试第{}次重连...", sleepTime / 1000, retryTimes);
+                    try {
+                        Thread.sleep(sleepTime);
                     } catch (InterruptedException ex) {
                         Thread.currentThread().interrupt();
+                        break;
                     }
-                    continue;
+                    retryDelay = sleepTime;
                 }
-
-                long sleepTime = Math.min(retryDelay * 2, MAX_RETRY_DELAY);
-                log.warn("{}秒后尝试第{}次重连...", sleepTime / 1000, retryTimes);
-                try {
-                    Thread.sleep(sleepTime);
-                } catch (InterruptedException ex) {
-                    Thread.currentThread().interrupt();
-                }
-                retryDelay = sleepTime;
             }
+        } finally {
+            try {
+                canalConnector.disconnect();
+            } catch (Exception ignored) {
+            }
+            log.info("====== Canal 消费线程已停止 ======");
         }
     }
 
@@ -145,10 +203,9 @@ public class CanalClient implements CommandLineRunner {
             log.debug("发送心跳保持连接");
         } catch (Exception e) {
             log.error("发送心跳失败", e);
+            needReconnect = true;
             try {
-                if (canalConnector.checkValid()) {
-                    canalConnector.disconnect();
-                }
+                canalConnector.disconnect();
             } catch (Exception ex) {
                 log.error("断开连接出错", ex);
             }
@@ -157,9 +214,14 @@ public class CanalClient implements CommandLineRunner {
 
     private void reconnectCanal() {
         try {
-            canalConnector.disconnect();
+            try {
+                canalConnector.disconnect();
+            } catch (Exception ex) {
+                log.debug("重连前断开旧 Canal 连接忽略异常: {}", ex.getMessage());
+            }
             canalConnector.connect();
-            canalConnector.subscribe();
+            canalConnector.subscribe(canalFilter);
+            canalConnector.rollback();
             log.info("成功重新连接到Canal服务器");
         } catch (Exception e) {
             log.error("连接Canal服务器失败", e);
@@ -172,10 +234,9 @@ public class CanalClient implements CommandLineRunner {
             canalConnector.rollback(batchId);
         } catch (Exception ex) {
             log.error("回滚canal消息出错", ex);
+            needReconnect = true;
             try {
-                if (canalConnector.checkValid()) {
-                    canalConnector.disconnect();
-                }
+                canalConnector.disconnect();
             } catch (Exception e) {
                 log.error("断开连接出错", e);
             }
@@ -198,15 +259,11 @@ public class CanalClient implements CommandLineRunner {
 
             String schemaName = entry.getHeader().getSchemaName();
             String tableName = entry.getHeader().getTableName();
-            String fullTableName = schemaName + "." + tableName;
 
-            log.info("====== 收到变更: fullTableName={} ======", fullTableName);
-
-            if (!MONITOR_TABLES.contains(fullTableName)) {
+            if (!isMonitoredTable(schemaName, tableName)) {
                 continue;
             }
 
-            System.out.println("表名：" + tableName);
             CanalEntry.EventType eventType = rowChange.getEventType();
 
             log.info("======> binlog[{}:{}], name[{},{}], eventType: {}", entry.getHeader().getLogfileName(), entry.getHeader().getLogfileOffset(), schemaName, tableName, eventType);
@@ -260,8 +317,9 @@ public class CanalClient implements CommandLineRunner {
                     StringRedisTemplate template = (StringRedisTemplate) operations;
                     // 写入消息
                     template.opsForZSet().add(key, messageJson, score);
-                    // 清理 7 天前的数据
+                    // 清理 7 天前的数据并设置过期时间，避免不活跃会话长期占用 Redis 内存
                     template.opsForZSet().removeRangeByScore(key, 0, cutoff);
+                    template.expire(key, Duration.ofDays(8));
                     return null;
                 }
             });
@@ -277,7 +335,7 @@ public class CanalClient implements CommandLineRunner {
         }
     }
 
-    private MessageResponse buildMessageFromMap(Map<String, String> map) {
+    MessageResponse buildMessageFromMap(Map<String, String> map) {
         MessageResponse messageResponse = new MessageResponse();
         messageResponse.setSessionId(Long.valueOf(map.get("session_id")));
         messageResponse.setSenderId(Long.valueOf(map.get("sender_id")));
@@ -287,8 +345,8 @@ public class CanalClient implements CommandLineRunner {
         messageResponse.setSessionType(Integer.valueOf(map.get("session_type")));
         messageResponse.setCreatedTime(map.get("created_time"));
 
-        // 根据消息类型解析 content
-        MessageBody body = ImageMessageStorage.decode(type, map.get("content"));
+        // 根据消息类型解析 content（包含图片提问与红包 JSON）
+        MessageBody body = ImageMessageStorage.decodeMessageBody(type, map.get("content"));
         if (StringUtils.isEmpty(map.get("reply_id"))) {
             body.setReplyId(null);
         } else {

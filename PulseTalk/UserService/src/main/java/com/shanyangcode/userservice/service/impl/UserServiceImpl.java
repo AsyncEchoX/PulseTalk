@@ -281,10 +281,21 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User>
     @Override
     public Map<Long, String> getUserNickName(Long sessionId) {
         List<Long> userIds = userSessionService.getUserIdBySessionId(sessionId);
+        if (userIds == null || userIds.isEmpty()) {
+            return java.util.Collections.emptyMap();
+        }
         QueryWrapper<User> queryWrapper = new QueryWrapper<>();
         queryWrapper.in("user_id", userIds);
         List<User> users = this.list(queryWrapper);
-        return users.stream().collect(Collectors.toMap(User::getUserId, User::getNickname));
+        Map<Long, String> result = new HashMap<>();
+        if (users != null) {
+            for (User user : users) {
+                if (user != null && user.getUserId() != null) {
+                    result.put(user.getUserId(), user.getNickname() != null ? user.getNickname() : "");
+                }
+            }
+        }
+        return result;
     }
 
     @Override

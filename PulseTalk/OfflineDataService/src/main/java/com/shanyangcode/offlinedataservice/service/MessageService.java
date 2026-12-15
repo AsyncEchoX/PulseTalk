@@ -26,4 +26,6 @@ public interface MessageService extends IService<Message> {
 
 
     String getSummary(SessionSummaryRequest sessionSummaryRequest);
+
+    void assertSessionMember(Long userId, Long sessionId);
 }

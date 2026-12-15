@@ -54,29 +54,56 @@ const loading = ref(false)
 const detail = ref<RedPacketDetailVO | null>(null)
 const receiveMessage = ref('')
 const receivedAmount = ref<number | null>(null)
+let reqSeq = 0
 
 watch(
   () => [visible.value, props.redPacketId] as const,
   async ([open, rpId]) => {
     if (!open || !rpId) return
+    const seq = ++reqSeq
     loading.value = true
     detail.value = null
     receiveMessage.value = ''
     receivedAmount.value = null
     try {
       const uid = userStore.userId
+      let freshClaim = false
       if (uid) {
         try {
-          const recv = await receiveRedPacket({ userId: uid, redPacketId: rpId })
+          const recv = await receiveRedPacket({ userId: uid, redPacketId: rpId }, true)
+          if (seq !== reqSeq || !visible.value) return
           receiveMessage.value = recv.message
           receivedAmount.value = recv.amount
+          freshClaim = recv.amount !== null && recv.amount !== undefined
         } catch {
           // 自己发的或不可领取时仅展示详情
         }
       }
-      detail.value = await getRedPacketDetail(rpId)
+      let fetched = await getRedPacketDetail(rpId)
+      if (seq !== reqSeq || !visible.value) return
+      // 领红包后 Kafka 异步落库可能有短暂延迟，若记录尚未包含当前用户则短暂重试两次
+      if (
+        freshClaim &&
+        uid &&
+        !fetched.receiveRecords?.some((r) => String(r.receiverId) === uid)
+      ) {
+        for (const delayMs of [350, 750]) {
+          await new Promise((resolve) => window.setTimeout(resolve, delayMs))
+          if (seq !== reqSeq || !visible.value) return
+          fetched = await getRedPacketDetail(rpId)
+          if (fetched.receiveRecords?.some((r) => String(r.receiverId) === uid)) {
+            break
+          }
+        }
+      }
+      if (seq !== reqSeq || !visible.value) return
+      detail.value = fetched
+    } catch {
+      // 拦截器已提示错误
     } finally {
-      loading.value = false
+      if (seq === reqSeq) {
+        loading.value = false
+      }
     }
   }
 )

@@ -179,8 +179,12 @@ public class GroupServiceImpl implements GroupService {
                 .collect(Collectors.toSet());
 
         List<Long> validInviteeIds = new ArrayList<>();
+        Set<Long> seenIds = new java.util.LinkedHashSet<>();
 
         for (Long inviteeId : inviteeIds) {
+            if (inviteeId == null || !seenIds.add(inviteeId)) {
+                continue;
+            }
             if (friendIdSet.contains(inviteeId)) {
                 validInviteeIds.add(inviteeId);
             } else {

@@ -9,6 +9,7 @@ import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import com.shanyangcode.common.common.ErrorCode;
 import com.shanyangcode.common.constant.CommonConstant;
 import com.shanyangcode.common.constant.MessageTypeConstant;
+import com.shanyangcode.common.exception.BusinessException;
 import com.shanyangcode.common.exception.ThrowUtils;
 import com.shanyangcode.common.model.dto.MessageBody;
 import com.shanyangcode.common.model.dto.MessageRequest;
@@ -25,6 +26,7 @@ import com.shanyangcode.offlinedataservice.service.MessageService;
 
 import jakarta.annotation.Resource;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.ZSetOperations;
 import org.springframework.stereotype.Service;
@@ -40,6 +42,11 @@ import java.util.*;
 public class MessageServiceImpl extends ServiceImpl<MessageMapper, Message>
     implements MessageService{
 
+    private static final int MAX_HISTORY_LIMIT = 100;
+    private static final long RECENT_CANAL_LAG_WINDOW_MS = 60_000L;
+    private static final int MAX_SUMMARY_HOURS = 168;
+    private static final int MAX_SUMMARY_LOG_CHARS = 16_000;
+
     private static final Comparator<MessageResponse> HISTORY_ORDER = Comparator
             .comparingLong(MessageServiceImpl::historyTimestamp)
             .thenComparing(MessageResponse::getMessageId)
@@ -48,20 +55,28 @@ public class MessageServiceImpl extends ServiceImpl<MessageMapper, Message>
 
     @Override
     public void saveMessageToMySQL(MessageRequest messageRequest) {
+        if (messageRequest == null || messageRequest.getBody() == null) {
+            log.warn("忽略空消息落库请求: {}", messageRequest);
+            return;
+        }
         Message message = new Message();
         BeanUtil.copyProperties(messageRequest, message);
         MessageBody body = messageRequest.getBody();
         Integer type = messageRequest.getType();
         // 红包消息：将整个 body 序列化为 JSON 存入 content
         if (type != null && type == MessageTypeConstant.RED_PACKET_MESSAGE) {
-            message.setContent(JSON.toJSONString(messageRequest.getBody()));
+            message.setContent(JSON.toJSONString(body));
         } else if (type != null && type == MessageTypeConstant.IMAGE_MESSAGE) {
             message.setContent(ImageMessageStorage.encode(body));
         } else {
             message.setContent(body.getContent());
         }
         message.setReplyId(body.getReplyId());
-        ThrowUtils.throwIf(!this.save(message), ErrorCode.SYSTEM_ERROR);
+        try {
+            ThrowUtils.throwIf(!this.save(message), ErrorCode.SYSTEM_ERROR);
+        } catch (DuplicateKeyException e) {
+            log.info("消息已存在，幂等跳过落库: messageId={}", messageRequest.getMessageId());
+        }
     }
 
 
@@ -107,28 +122,39 @@ public class MessageServiceImpl extends ServiceImpl<MessageMapper, Message>
         return result;
     }
 
+    @Override
+    public void assertSessionMember(Long userId, Long sessionId) {
+        if (userId == null || sessionId == null) {
+            throw new BusinessException(ErrorCode.PARAMS_ERROR);
+        }
+        List<Long> sessionIds = userServiceClient.getSessionIdsByUserId(userId);
+        if (sessionIds == null || !sessionIds.contains(sessionId)) {
+            throw new BusinessException(ErrorCode.NO_AUTH_ERROR, "无权访问该会话消息");
+        }
+    }
+
     /**
      * 获取指定时间之后的消息（离线消息）
      */
-    private List<MessageResponse> getMessagesAfter(Long sessionId, long afterTime, long hotBoundary) {
-        List<MessageResponse> result = new ArrayList<>();
+    List<MessageResponse> getMessagesAfter(Long sessionId, long afterTime, long hotBoundary) {
+        // MySQL DATETIME 精度为秒，向下取整到秒避免同秒离线时间漏掉紧随其后的消息，再按 messageId 去重
+        long flooredAfterTime = (afterTime / 1000L) * 1000L;
+        Map<Long, MessageResponse> merged = new LinkedHashMap<>();
 
-        // 1. 查 Redis（热数据）
-        if (afterTime >= hotBoundary) {
-            // 离线时间在热数据范围内，直接查 Redis
-            List<MessageResponse> redisMessages = getMessagesFromRedisAfter(sessionId, afterTime);
-            result.addAll(redisMessages);
+        if (flooredAfterTime >= hotBoundary) {
+            getMessagesFromRedisAfter(sessionId, flooredAfterTime)
+                    .forEach(msg -> merged.put(msg.getMessageId(), msg));
+            // 同步补查 MySQL，防止 Canal 同步延迟或未启用时丢失离线消息
+            getMessagesFromMySQLAfter(sessionId, flooredAfterTime, null)
+                    .forEach(msg -> merged.putIfAbsent(msg.getMessageId(), msg));
         } else {
-            // 离线时间在冷数据范围，需要同时查 Redis 和 MySQL
-            // 先查 Redis 全部热数据
-            List<MessageResponse> redisMessages = getMessagesFromRedisAfter(sessionId, hotBoundary);
-            result.addAll(redisMessages);
-
-            // 再查 MySQL 冷数据
-            List<MessageResponse> mysqlMessages = getMessagesFromMySQLAfter(sessionId, afterTime, hotBoundary);
-            result.addAll(mysqlMessages);
+            getMessagesFromRedisAfter(sessionId, hotBoundary)
+                    .forEach(msg -> merged.put(msg.getMessageId(), msg));
+            getMessagesFromMySQLAfter(sessionId, flooredAfterTime, null)
+                    .forEach(msg -> merged.putIfAbsent(msg.getMessageId(), msg));
         }
 
+        List<MessageResponse> result = new ArrayList<>(merged.values());
         // 按时间正序（旧消息在前）。createdTime 存在两种格式：Redis 热数据为
         // "yyyy-MM-dd HH:mm:ss"，MySQL 冷数据为毫秒字符串，不能直接按字符串排序，
         // 必须解析为时间戳后比较，同一时间戳按消息 ID 升序保证稳定。
@@ -145,9 +171,8 @@ public class MessageServiceImpl extends ServiceImpl<MessageMapper, Message>
      */
     private List<MessageResponse> getMessagesFromRedisAfter(Long sessionId, long afterTime) {
         String key = CommonConstant.SESSION_KEY_REDIS + sessionId;
-        // (afterTime, +inf] 开区间，不包含 afterTime 这一刻的消息
         Set<String> messageJsonSet = stringRedisTemplate.opsForZSet()
-                .rangeByScore(key, afterTime + 1, Double.MAX_VALUE);
+                .rangeByScore(key, afterTime, Double.MAX_VALUE);
 
         if (messageJsonSet == null || messageJsonSet.isEmpty()) {
             return Collections.emptyList();
@@ -155,7 +180,10 @@ public class MessageServiceImpl extends ServiceImpl<MessageMapper, Message>
 
         List<MessageResponse> messages = new ArrayList<>();
         for (String json : messageJsonSet) {
-            messages.add(JSON.parseObject(json, MessageResponse.class));
+            MessageResponse parsed = JSON.parseObject(json, MessageResponse.class);
+            if (parsed != null && parsed.getMessageId() != null) {
+                messages.add(parsed);
+            }
         }
         return messages;
     }
@@ -177,9 +205,11 @@ public class MessageServiceImpl extends ServiceImpl<MessageMapper, Message>
             response.setType(msg.getType());
             response.setSessionType(msg.getSessionType());
             // MySQL 的 Date 转时间戳字符串，保持和 Redis 数据格式一致
-            response.setCreatedTime(String.valueOf(msg.getCreatedTime().getTime()));
+            response.setCreatedTime(msg.getCreatedTime() != null
+                    ? String.valueOf(msg.getCreatedTime().getTime())
+                    : "0");
 
-            MessageBody body = ImageMessageStorage.decode(msg.getType(), msg.getContent());
+            MessageBody body = ImageMessageStorage.decodeMessageBody(msg.getType(), msg.getContent());
             body.setReplyId(msg.getReplyId());
             response.setBody(body);
 
@@ -189,14 +219,16 @@ public class MessageServiceImpl extends ServiceImpl<MessageMapper, Message>
     }
 
     /**
-     * 从 MySQL 获取冷数据区间的离线消息
+     * 从 MySQL 获取指定时间之后的消息（beforeTime 可为 null 表示查到当前最新）
      */
-    private List<MessageResponse> getMessagesFromMySQLAfter(Long sessionId, long afterTime, long beforeTime) {
+    private List<MessageResponse> getMessagesFromMySQLAfter(Long sessionId, long afterTime, Long beforeTime) {
         QueryWrapper<Message> queryWrapper = new QueryWrapper<>();
         queryWrapper.eq("session_id", sessionId)
-                .gt("created_time", new Date(afterTime))
-                .lt("created_time", new Date(beforeTime))
-                .orderByAsc("created_time");
+                .ge("created_time", new Date(afterTime));
+        if (beforeTime != null) {
+            queryWrapper.lt("created_time", new Date(beforeTime));
+        }
+        queryWrapper.orderByAsc("created_time", "message_id");
 
         List<Message> messages = messageMapper.selectList(queryWrapper);
         return convertToResponses(messages);
@@ -206,21 +238,27 @@ public class MessageServiceImpl extends ServiceImpl<MessageMapper, Message>
 
     @Override
     public List<MessageResponse> getHistoryMessages(HistoryMessageRequest request) {
+        if (request == null) {
+            return Collections.emptyList();
+        }
         Long sessionId = request.getSessionId();
         Long beforeTime = request.getBeforeTime();
         Long beforeMessageId = request.getBeforeMessageId();
-        int limit = request.getLimit() != null ? request.getLimit() : CommonConstant.DEFAULT_LIMIT;
-        if (sessionId == null || beforeTime == null || beforeTime <= 0 || limit <= 0) {
+        int rawLimit = request.getLimit() != null ? request.getLimit() : CommonConstant.DEFAULT_LIMIT;
+        if (sessionId == null || beforeTime == null || beforeTime <= 0 || rawLimit <= 0) {
             return Collections.emptyList();
         }
+        int limit = Math.min(rawLimit, MAX_HISTORY_LIMIT);
 
-        long hotBoundary = System.currentTimeMillis() - CommonConstant.SEVEN_DAYS_MILLIS;
+        long now = System.currentTimeMillis();
+        long hotBoundary = now - CommonConstant.SEVEN_DAYS_MILLIS;
         Map<Long, MessageResponse> candidates = new HashMap<>();
         if (beforeTime > hotBoundary) {
             getMessagesFromRedisBefore(sessionId, hotBoundary, beforeTime, beforeMessageId, limit)
                     .forEach(message -> candidates.put(message.getMessageId(), message));
         }
-        if (candidates.size() < limit) {
+        boolean nearPresent = beforeMessageId == null || beforeTime >= now - RECENT_CANAL_LAG_WINDOW_MS;
+        if (candidates.size() < limit || nearPresent) {
             // Redis 可能尚未收到最近的 binlog，以同一游标查库并按消息 ID 去重。
             getMessagesFromMySQLBefore(sessionId, beforeTime, beforeMessageId, limit)
                     .forEach(message -> candidates.putIfAbsent(message.getMessageId(), message));
@@ -289,7 +327,12 @@ public class MessageServiceImpl extends ServiceImpl<MessageMapper, Message>
 
     @Override
     public String getSummary(SessionSummaryRequest sessionSummaryRequest) {
-        return  historyChatLog(sessionSummaryRequest.getSessionId(), sessionSummaryRequest.getHours());
+        ThrowUtils.throwIf(sessionSummaryRequest == null || sessionSummaryRequest.getSessionId() == null,
+                ErrorCode.PARAMS_ERROR, "会话ID不能为空");
+        Integer hours = sessionSummaryRequest.getHours() != null ? sessionSummaryRequest.getHours() : 24;
+        ThrowUtils.throwIf(hours <= 0 || hours > MAX_SUMMARY_HOURS,
+                ErrorCode.PARAMS_ERROR, "总结时间范围必须为 1~" + MAX_SUMMARY_HOURS + " 小时");
+        return historyChatLog(sessionSummaryRequest.getSessionId(), hours);
     }
 
 
@@ -298,8 +341,6 @@ public class MessageServiceImpl extends ServiceImpl<MessageMapper, Message>
 
 
     public String historyChatLog(Long sessionId, Integer hours) {
-        Map<Long, String> userNickName = userServiceClient.getUserNickName(sessionId);
-
         // 获取当前上海时间
         ZoneId shanghai = ZoneId.of("Asia/Shanghai");
         LocalDateTime nowShanghai = LocalDateTime.now(shanghai);
@@ -308,27 +349,66 @@ public class MessageServiceImpl extends ServiceImpl<MessageMapper, Message>
         String timeThresholdStr = threshold.format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss"));
 
         QueryWrapper<Message> queryWrapper = new QueryWrapper<>();
-        queryWrapper.eq("session_id", sessionId).ge("created_time", timeThresholdStr);
+        queryWrapper.eq("session_id", sessionId)
+                .ge("created_time", timeThresholdStr)
+                .orderByAsc("created_time", "message_id")
+                .last("LIMIT 500");
 
         List<Message> messages = this.list(queryWrapper);
-        StringBuilder chatLog = new StringBuilder();
+        if (messages == null || messages.isEmpty()) {
+            return "没有消息";
+        }
 
+        Map<Long, String> userNickName = null;
+        try {
+            userNickName = userServiceClient.getUserNickName(sessionId);
+        } catch (Exception e) {
+            log.warn("获取会话成员昵称失败, sessionId={}: {}", sessionId, e.getMessage());
+        }
+
+        StringBuilder chatLog = new StringBuilder();
         for (Message message : messages) {
             Long senderId = message.getSenderId();
-            String senderName = userNickName.get(senderId);
-            String timeStr = FormatDateUtil.formatDate(message.getCreatedTime());
-            chatLog.append("[").append(senderName).append("] ").append(timeStr).append("：").append(message.getContent()).append("\n");
+            String senderName = (userNickName != null && userNickName.get(senderId) != null)
+                    ? userNickName.get(senderId)
+                    : ("用户" + senderId);
+            String timeStr = message.getCreatedTime() != null
+                    ? FormatDateUtil.formatDate(message.getCreatedTime())
+                    : "";
+            String lineContent = formatSummaryLine(message);
+            String line = "[" + senderName + "] " + timeStr + "：" + lineContent + "\n";
+            if (chatLog.length() + line.length() > MAX_SUMMARY_LOG_CHARS) {
+                break;
+            }
+            chatLog.append(line);
         }
 
-        String result = "没有消息";
-        System.out.println(chatLog.toString().trim());
+        String trimmed = chatLog.toString().trim();
+        if (trimmed.isEmpty()) {
+            return "没有消息";
+        }
         try {
-            result = aiServiceClient.chatSummary(chatLog.toString().trim());
+            return aiServiceClient.chatSummary(trimmed);
         } catch (Exception e) {
-            throw new RuntimeException("调用会话总结失败");
+            log.error("调用会话总结失败, sessionId={}", sessionId, e);
+            throw new BusinessException(ErrorCode.SYSTEM_ERROR, "调用会话总结失败");
         }
+    }
 
-        return result;
+    private String formatSummaryLine(Message message) {
+        Integer type = message.getType();
+        MessageBody decoded = ImageMessageStorage.decodeMessageBody(type, message.getContent());
+        if (Integer.valueOf(MessageTypeConstant.IMAGE_MESSAGE).equals(type)) {
+            return (decoded.getCaption() != null && !decoded.getCaption().isBlank())
+                    ? "[图片] " + decoded.getCaption()
+                    : "[图片]";
+        }
+        if (Integer.valueOf(MessageTypeConstant.RED_PACKET_MESSAGE).equals(type)) {
+            return (decoded.getRedPacketWrapperText() != null && !decoded.getRedPacketWrapperText().isBlank())
+                    ? "[红包] " + decoded.getRedPacketWrapperText()
+                    : "[红包]";
+        }
+        return decoded.getContent() != null ? decoded.getContent() : "";
     }
 
 }

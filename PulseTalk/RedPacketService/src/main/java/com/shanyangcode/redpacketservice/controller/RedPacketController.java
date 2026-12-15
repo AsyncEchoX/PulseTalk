@@ -77,10 +77,13 @@ public class RedPacketController {
             @RequestParam(value = "pageNum", defaultValue = "1") Integer pageNum,
             @RequestParam(value = "pageSize", defaultValue = "10") Integer pageSize) {
 
-        log.info("查询红包详情，红包ID: {}, pageNum: {}, pageSize: {}",
-                redPacketId, pageNum, pageSize);
+        int safePageNum = pageNum == null ? 1 : Math.max(1, pageNum);
+        int safePageSize = pageSize == null ? 10 : Math.min(Math.max(1, pageSize), 100);
 
-        RedPacketDetailVO detail = redPacketService.getRedPacketDetail(redPacketId, pageNum, pageSize);
+        log.info("查询红包详情，红包ID: {}, pageNum: {}, pageSize: {}",
+                redPacketId, safePageNum, safePageSize);
+
+        RedPacketDetailVO detail = redPacketService.getRedPacketDetail(redPacketId, safePageNum, safePageSize);
 
         log.info("红包详情查询完成，红包ID: {}, 状态: {}, 已领取数量: {}",
                 redPacketId,

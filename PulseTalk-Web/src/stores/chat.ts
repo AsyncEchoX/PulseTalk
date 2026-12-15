@@ -27,6 +27,7 @@ import {
   formatMessagePreview,
   parseTimestamp
 } from '@/utils/format'
+import { parseBigIntJson } from '@/utils/json'
 import { useFriendStore } from '@/stores/friend'
 import { useUserStore } from '@/stores/user'
 import { useWebSocketStore } from '@/stores/websocket'
@@ -37,18 +38,63 @@ export const useChatStore = defineStore('chat', () => {
   const messagesMap = ref<Record<string, ChatMessage[]>>({})
   const hasMoreMap = ref<Record<string, boolean>>({})
   const imageRequests = ref<Record<string, string>>({})
+  const imageRequestTimes = new Map<string, number>()
   const imageTimers = new Map<string, number>()
+  const sendingTimers = new Map<string, number>()
 
   function finishImageRequest(sessionId: string) {
     window.clearTimeout(imageTimers.get(sessionId))
     imageTimers.delete(sessionId)
+    imageRequestTimes.delete(sessionId)
     delete imageRequests.value[sessionId]
   }
 
   function trackImageRequest(sessionId: string, clientId: string) {
     finishImageRequest(sessionId)
     imageRequests.value[sessionId] = clientId
+    imageRequestTimes.set(sessionId, Date.now())
     imageTimers.set(sessionId, window.setTimeout(() => finishImageRequest(sessionId), 130_000))
+  }
+
+  function clearSendingTimer(clientMessageId?: string) {
+    if (!clientMessageId) return
+    const timer = sendingTimers.get(clientMessageId)
+    if (timer !== undefined) {
+      window.clearTimeout(timer)
+      sendingTimers.delete(clientMessageId)
+    }
+  }
+
+  function trackSendingTimeout(sessionId: string, clientMessageId?: string) {
+    if (!clientMessageId) return
+    clearSendingTimer(clientMessageId)
+    const timer = window.setTimeout(() => {
+      sendingTimers.delete(clientMessageId)
+      const list = messagesMap.value[sessionId]
+      if (!list) return
+      const target = list.find((m) => m.clientMessageId === clientMessageId && m.sendStatus === 'sending')
+      if (target) {
+        upsertMessageIntoList(sessionId, { ...target, sendStatus: 'failed' })
+      }
+    }, 15_000)
+    sendingTimers.set(clientMessageId, timer)
+  }
+
+  function failPendingSendingMessages() {
+    Object.entries(messagesMap.value).forEach(([sid, list]) => {
+      let changed = false
+      const updated = list.map((m) => {
+        if (m.sendStatus === 'sending') {
+          clearSendingTimer(m.clientMessageId)
+          changed = true
+          return { ...m, sendStatus: 'failed' as const }
+        }
+        return m
+      })
+      if (changed) {
+        messagesMap.value = { ...messagesMap.value, [sid]: updated }
+      }
+    })
   }
 
   const loadingSessions = ref(false)
@@ -56,8 +102,9 @@ export const useChatStore = defineStore('chat', () => {
   const loadingMore = ref(false)
   const historyCursors: Record<string, Pick<HistoryMessageRequest, 'beforeTime' | 'beforeMessageId'>> = {}
 
-  // 会话切换竞态防护令牌
+  // 会话切换与列表初始化竞态防护令牌
   let activeFetchSeq = 0
+  let sessionsInitSeq = 0
 
   const activeSession = computed(
     () => sessions.value.find((s) => s.sessionId === activeSessionId.value) || null
@@ -79,11 +126,32 @@ export const useChatStore = defineStore('chat', () => {
     const messageId = raw.messageId != null ? String(raw.messageId) : undefined
     const isAi = senderId === AI_ASSISTANT_ID
     const localKey = messageId || raw.clientMessageId || `${senderId}_${ts}_${Math.random()}`
+    let body = raw.body
+    if (
+      raw.type === MessageType.RED_PACKET &&
+      body?.content?.startsWith('{') &&
+      (!body.redPacketId || !body.redPacketWrapperText)
+    ) {
+      try {
+        const parsedBody = parseBigIntJson<{
+          redPacketId?: string
+          redPacketWrapperText?: string
+        }>(body.content)
+        body = {
+          ...body,
+          redPacketId: body.redPacketId || (parsedBody.redPacketId != null ? String(parsedBody.redPacketId) : undefined),
+          redPacketWrapperText: body.redPacketWrapperText || parsedBody.redPacketWrapperText
+        }
+      } catch {
+        // ignore malformed red packet JSON
+      }
+    }
     return {
       ...raw,
       sessionId,
       senderId,
       messageId,
+      body,
       nickname: isAi ? '脉语AI助手' : raw.nickname,
       avatar: isAi ? '' : raw.avatar,
       localKey,
@@ -151,6 +219,9 @@ export const useChatStore = defineStore('chat', () => {
   }
 
   function upsertMessageIntoList(sessionId: string, incoming: ChatMessage) {
+    if (incoming.sendStatus === 'sent' && incoming.clientMessageId) {
+      clearSendingTimer(incoming.clientMessageId)
+    }
     const list = messagesMap.value[sessionId] ? [...messagesMap.value[sessionId]] : []
     const existingIdx = list.findIndex(
       (m) =>
@@ -193,12 +264,14 @@ export const useChatStore = defineStore('chat', () => {
     const uid = userStore.userId
     if (!uid) return
 
+    const initSeq = ++sessionsInitSeq
     loadingSessions.value = true
     try {
       const [friendList, sessionIds] = await Promise.all([
         friendStore.fetchFriends(),
         getUserSessionIds(uid).catch(() => [] as string[])
       ])
+      if (initSeq !== sessionsInitSeq) return
 
       const built: ChatSession[] = []
       const friendBySession = new Map<string, typeof friendList[number]>()
@@ -266,6 +339,7 @@ export const useChatStore = defineStore('chat', () => {
           }
         })
       )
+      if (initSeq !== sessionsInitSeq) return
 
       // 保留原有未读与预览状态
       const existingMap = new Map(sessions.value.map((s) => [s.sessionId, s]))
@@ -282,6 +356,19 @@ export const useChatStore = defineStore('chat', () => {
           : s
       })
 
+      // 清理已被移除会话的残留状态与游标
+      const validSessionSet = new Set(sessions.value.map((s) => s.sessionId))
+      Object.keys(messagesMap.value).forEach((sid) => {
+        if (!validSessionSet.has(sid)) {
+          delete messagesMap.value[sid]
+          delete hasMoreMap.value[sid]
+          delete historyCursors[sid]
+        }
+      })
+      if (activeSessionId.value && !validSessionSet.has(activeSessionId.value)) {
+        activeSessionId.value = ''
+      }
+
       // 并行拉取各会话最新一条历史消息以填充会话摘要
       await Promise.all(
         sessions.value.map(async (s) => {
@@ -291,36 +378,51 @@ export const useChatStore = defineStore('chat', () => {
               beforeTime: Date.now() + 60000,
               limit: 1
             })
+            if (initSeq !== sessionsInitSeq) return
             if (latest && latest.length > 0) {
               const msg = normalizeMessage(latest[0])
-              s.lastMessage = formatMessagePreview(
-                msg.type,
-                msg.body?.content || '',
-                msg.body?.redPacketWrapperText
-              )
-              s.lastMessageTime = msg.createdTime
-              s.lastTimestamp = msg.timestamp
+              if (msg.timestamp >= (s.lastTimestamp || 0)) {
+                s.lastMessage = formatMessagePreview(
+                  msg.type,
+                  msg.body?.content || '',
+                  msg.body?.redPacketWrapperText
+                )
+                s.lastMessageTime = msg.createdTime
+                s.lastTimestamp = msg.timestamp
+              }
             }
           } catch {
             // 忽略历史消息拉取失败
           }
         })
       )
+      if (initSeq !== sessionsInitSeq) return
 
-      // 若本次登录带回 offlineTime，拉取离线期间未读消息
+      // 若本次登录带回 offlineTime，拉取离线期间未读消息并在完成后清除 offlineTime
       const offlineTime = userStore.userInfo?.offlineTime
       if (offlineTime) {
         try {
           const offlineMap = await getOfflineMessages({ userId: uid, offlineTime })
+          if (initSeq !== sessionsInitSeq) return
           Object.entries(offlineMap || {}).forEach(([sid, list]) => {
             if (!list || list.length === 0) return
             const session = sessions.value.find((s) => s.sessionId === sid)
+            const existingIds = new Set(
+              (messagesMap.value[sid] || []).map((m) => m.messageId).filter(Boolean)
+            )
+            let newUnread = 0
             list.forEach((raw) => {
               const normalized = normalizeMessage(raw)
+              if (
+                normalized.senderId !== uid &&
+                (!normalized.messageId || !existingIds.has(normalized.messageId))
+              ) {
+                newUnread += 1
+              }
               upsertMessageIntoList(sid, normalized)
             })
             const newest = normalizeMessage(list[list.length - 1])
-            if (session) {
+            if (session && newest.timestamp >= (session.lastTimestamp || 0)) {
               session.lastMessage = formatMessagePreview(
                 newest.type,
                 newest.body?.content || '',
@@ -328,11 +430,12 @@ export const useChatStore = defineStore('chat', () => {
               )
               session.lastMessageTime = newest.createdTime
               session.lastTimestamp = newest.timestamp
-              if (activeSessionId.value !== sid) {
-                session.unreadCount += list.length
-              }
+            }
+            if (session && activeSessionId.value !== sid && newUnread > 0) {
+              session.unreadCount += newUnread
             }
           })
+          userStore.clearOfflineTime()
         } catch {
           // 离线拉取失败不阻塞会话加载
         }
@@ -344,7 +447,9 @@ export const useChatStore = defineStore('chat', () => {
         await selectSession(sessions.value[0].sessionId)
       }
     } finally {
-      loadingSessions.value = false
+      if (initSeq === sessionsInitSeq) {
+        loadingSessions.value = false
+      }
     }
   }
 
@@ -365,6 +470,7 @@ export const useChatStore = defineStore('chat', () => {
     }
 
     const seq = ++activeFetchSeq
+    const fetchStartedAt = Date.now()
     loadingMessages.value = true
     try {
       const rawList = await getHistoryMessages({
@@ -376,23 +482,50 @@ export const useChatStore = defineStore('chat', () => {
         return
       }
       const list = (rawList || []).map(normalizeMessage).sort(compareMessages)
-      // 保留当前已有的失败乐观消息
-      const existingFailed = (messagesMap.value[sessionId] || []).filter(
-        (m) => m.sendStatus === 'failed' || m.sendStatus === 'sending'
-      )
+      const previous = messagesMap.value[sessionId] || []
+      const preserved = previous.filter((m) => {
+        if (m.sendStatus === 'failed') return true
+        if (m.sendStatus === 'sending') {
+          const alreadyPersisted = list.some(
+            (h) =>
+              h.senderId === m.senderId &&
+              h.type === m.type &&
+              h.body?.content === m.body?.content &&
+              Math.abs(h.timestamp - m.timestamp) <= 15000
+          )
+          if (alreadyPersisted) {
+            clearSendingTimer(m.clientMessageId)
+            return false
+          }
+          return true
+        }
+        // 保留拉取历史期间刚到达或刚发送的实时消息
+        return m.timestamp >= fetchStartedAt - 2000
+      })
       messagesMap.value = {
         ...messagesMap.value,
         [sessionId]: list
       }
-      existingFailed.forEach((m) => upsertMessageIntoList(sessionId, m))
+      preserved.forEach((m) => upsertMessageIntoList(sessionId, m))
       rememberHistoryCursor(sessionId, rawList || [])
       hasMoreMap.value = {
         ...hasMoreMap.value,
         [sessionId]: (rawList || []).length >= 20
       }
 
-      if (list.length > 0 && target) {
-        const last = list[list.length - 1]
+      const trackedAt = imageRequestTimes.get(sessionId)
+      if (trackedAt !== undefined) {
+        const hasAiReply = (messagesMap.value[sessionId] || []).some(
+          (m) => m.senderId === AI_ASSISTANT_ID && m.timestamp >= trackedAt - 1000
+        )
+        if (hasAiReply) {
+          finishImageRequest(sessionId)
+        }
+      }
+
+      const mergedList = messagesMap.value[sessionId] || list
+      if (mergedList.length > 0 && target) {
+        const last = mergedList[mergedList.length - 1]
         target.lastMessage = formatMessagePreview(
           last.type,
           last.body?.content || '',
@@ -495,6 +628,8 @@ export const useChatStore = defineStore('chat', () => {
     if (session.sessionType === SessionType.ROBOT) {
       optimistic.sendStatus = 'sent'
       upsertMessageIntoList(session.sessionId, optimistic)
+    } else {
+      trackSendingTimeout(session.sessionId, clientMessageId)
     }
 
     if (session.sessionType === SessionType.ROBOT && type === MessageType.IMAGE) {
@@ -513,14 +648,30 @@ export const useChatStore = defineStore('chat', () => {
     const wsStore = useWebSocketStore()
     const ok = wsStore.sendJson(current.rawPayload)
     const session = sessions.value.find((s) => s.sessionId === msg.sessionId)
+    const isRobot = session?.sessionType === SessionType.ROBOT
+    const now = Date.now()
     const updated: ChatMessage = {
       ...current,
-      sendStatus: ok ? (session?.sessionType === SessionType.ROBOT ? 'sent' : 'sending') : 'failed'
+      sendStatus: ok ? (isRobot ? 'sent' : 'sending') : 'failed',
+      ...(ok && isRobot ? { timestamp: now, createdTime: new Date(now).toISOString() } : {})
     }
-    if (ok && session?.sessionType === SessionType.ROBOT && msg.type === MessageType.IMAGE && msg.clientMessageId) {
+    if (ok && !isRobot) {
+      trackSendingTimeout(msg.sessionId, current.clientMessageId)
+    }
+    if (ok && isRobot && msg.type === MessageType.IMAGE && msg.clientMessageId) {
       trackImageRequest(msg.sessionId, msg.clientMessageId)
     }
     upsertMessageIntoList(msg.sessionId, updated)
+    if (ok && session) {
+      session.lastMessage = formatMessagePreview(
+        current.type,
+        current.body?.content || '',
+        current.body?.redPacketWrapperText
+      )
+      session.lastMessageTime = '刚刚'
+      session.lastTimestamp = now
+      sortSessions()
+    }
     return ok
   }
 
@@ -539,13 +690,14 @@ export const useChatStore = defineStore('chat', () => {
     session: ChatSession,
     body: RedPacketBody
   ): Promise<void> {
-    const uid = useUserStore().userId
+    const userStore = useUserStore()
+    const uid = userStore.userId
     if (!uid) throw new Error('用户未登录')
     if (session.sessionType === SessionType.ROBOT) {
       throw new Error('AI 会话不支持发送红包')
     }
     const clientMessageId = createClientMessageId('rp')
-    await sendRedPacket({
+    const sent = await sendRedPacket({
       sessionId: session.sessionId,
       receiverId: session.sessionType === SessionType.SINGLE ? session.peerUserId : undefined,
       senderId: uid,
@@ -554,6 +706,32 @@ export const useChatStore = defineStore('chat', () => {
       body,
       clientMessageId
     })
+    const now = Date.now()
+    const msgId = sent?.messageId != null ? String(sent.messageId) : undefined
+    const rpId = sent?.redPacketId != null ? String(sent.redPacketId) : undefined
+    upsertMessageIntoList(session.sessionId, {
+      messageId: msgId,
+      sessionId: session.sessionId,
+      senderId: uid,
+      type: MessageType.RED_PACKET,
+      sessionType: session.sessionType,
+      createdTime: new Date(now).toISOString(),
+      clientMessageId,
+      nickname: userStore.userInfo?.nickname,
+      avatar: userStore.userInfo?.avatar,
+      body: {
+        content: '',
+        redPacketId: rpId,
+        redPacketWrapperText: body.redPacketWrapperText
+      },
+      localKey: msgId || clientMessageId,
+      timestamp: now,
+      sendStatus: 'sent'
+    })
+    session.lastMessage = formatMessagePreview(MessageType.RED_PACKET, '', body.redPacketWrapperText)
+    session.lastMessageTime = '刚刚'
+    session.lastTimestamp = now
+    sortSessions()
   }
 
   async function summarizeSession(sessionId: string, hours = 24): Promise<string> {
@@ -567,22 +745,6 @@ export const useChatStore = defineStore('chat', () => {
     if (normalized.senderId === AI_ASSISTANT_ID && normalized.clientMessageId &&
         imageRequests.value[normalized.sessionId] === normalized.clientMessageId) {
       finishImageRequest(normalized.sessionId)
-    }
-    // 如果收到红包消息的 content 是 JSON 字符串，顺便提取展示字段
-    if (normalized.type === MessageType.RED_PACKET && normalized.body?.content?.startsWith('{')) {
-      try {
-        const parsedBody = JSON.parse(normalized.body.content) as {
-          redPacketId?: string
-          redPacketWrapperText?: string
-        }
-        normalized.body = {
-          ...normalized.body,
-          redPacketId: normalized.body.redPacketId || parsedBody.redPacketId,
-          redPacketWrapperText: normalized.body.redPacketWrapperText || parsedBody.redPacketWrapperText
-        }
-      } catch {
-        // ignore
-      }
     }
 
     upsertMessageIntoList(normalized.sessionId, normalized)
@@ -606,54 +768,66 @@ export const useChatStore = defineStore('chat', () => {
     }
   }
 
+  async function syncAfterReconnect(): Promise<void> {
+    await initSessions()
+    if (activeSessionId.value) {
+      await selectSession(activeSessionId.value)
+    }
+  }
+
   function handleIncomingSystemNotification(notice: SystemNotificationMessage) {
     const friendStore = useFriendStore()
+    const sid = notice.sessionId != null ? String(notice.sessionId) : ''
+    const senderId = notice.senderId != null ? String(notice.senderId) : undefined
     if (notice.type === MessageType.SYSTEM_NEW_APPLY) {
       friendStore.fetchUnreadCount()
       friendStore.fetchApplications()
     } else if (
       notice.type === MessageType.SYSTEM_NEW_SESSION &&
-      notice.sessionId
+      sid
     ) {
       const body = notice.body || {}
       upsertSession({
-        sessionId: notice.sessionId,
+        sessionId: sid,
         sessionType: SessionType.SINGLE,
         name: String(body.sessionName || '新会话'),
         avatar: body.avatar ? String(body.avatar) : null,
-        peerUserId: notice.senderId,
+        peerUserId: senderId,
         lastMessage: '你们已成为好友，开始聊天吧',
         lastMessageTime: '刚刚',
         lastTimestamp: notice.timestamp || Date.now(),
-        unreadCount: activeSessionId.value === notice.sessionId ? 0 : 1
+        unreadCount: activeSessionId.value === sid ? 0 : 1
       })
       friendStore.fetchFriends()
     } else if (
       notice.type === MessageType.SYSTEM_NEW_GROUP_SESSION &&
-      notice.sessionId
+      sid
     ) {
       const body = notice.body || {}
       upsertSession({
-        sessionId: notice.sessionId,
+        sessionId: sid,
         sessionType: SessionType.GROUP,
         name: String(body.sessionName || '新群聊'),
         avatar: body.avatar ? String(body.avatar) : null,
         lastMessage: '你已被邀请加入群聊',
         lastMessageTime: '刚刚',
         lastTimestamp: notice.timestamp || Date.now(),
-        unreadCount: activeSessionId.value === notice.sessionId ? 0 : 1
+        unreadCount: activeSessionId.value === sid ? 0 : 1
       })
     }
   }
 
   function reset() {
     imageTimers.forEach((_, id) => finishImageRequest(id))
+    sendingTimers.forEach((timer) => window.clearTimeout(timer))
+    sendingTimers.clear()
     sessions.value = []
     activeSessionId.value = ''
     messagesMap.value = {}
     hasMoreMap.value = {}
     Object.keys(historyCursors).forEach((sessionId) => delete historyCursors[sessionId])
     activeFetchSeq += 1
+    sessionsInitSeq += 1
   }
 
   return {
@@ -678,6 +852,8 @@ export const useChatStore = defineStore('chat', () => {
     summarizeSession,
     handleIncomingChatMessage,
     handleIncomingSystemNotification,
+    syncAfterReconnect,
+    failPendingSendingMessages,
     upsertSession,
     reset
   }

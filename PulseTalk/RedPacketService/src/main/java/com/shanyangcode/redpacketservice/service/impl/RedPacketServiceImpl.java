@@ -262,13 +262,18 @@ public class RedPacketServiceImpl implements RedPacketService {
     /**
      * 验证发送红包请求参数
      */
-    private void validateSendRequest(RedPacketSendRequest request) {
+    void validateSendRequest(RedPacketSendRequest request) {
         ThrowUtils.throwIf(request == null, ErrorCode.PARAMS_ERROR);
         ThrowUtils.throwIf(request.getBody() == null, ErrorCode.PARAMS_ERROR, "红包信息为空");
         ThrowUtils.throwIf(request.getSenderId() == null, ErrorCode.PARAMS_ERROR, "发送者ID为空");
         ThrowUtils.throwIf(request.getSessionId() == null, ErrorCode.PARAMS_ERROR, "会话ID为空");
+        Integer sessionType = request.getSessionType();
+        ThrowUtils.throwIf(sessionType == null
+                        || (sessionType != SessionTypeConstant.SIGNAL_TYPE
+                        && sessionType != SessionTypeConstant.GROUP_TYPE),
+                ErrorCode.PARAMS_ERROR, "仅支持单聊或群聊发送红包");
         // 单聊必须有接收者：receiverId 会被写进 grant 作为唯一可领人，为空则谁都领不了
-        ThrowUtils.throwIf(SessionTypeConstant.SIGNAL_TYPE == request.getSessionType()
+        ThrowUtils.throwIf(SessionTypeConstant.SIGNAL_TYPE == sessionType
                         && request.getReceiverId() == null,
                 ErrorCode.PARAMS_ERROR, "单聊接收者ID为空");
 
@@ -376,8 +381,12 @@ public class RedPacketServiceImpl implements RedPacketService {
     }
 
     public void checkMessage(Integer sessionType, Long receiverId) {
-        ThrowUtils.throwIf(sessionType == SessionTypeConstant.SIGNAL_TYPE && receiverId == null, ErrorCode.SIGNAL_TYPE_ERROR);
-        ThrowUtils.throwIf(sessionType == SessionTypeConstant.GROUP_TYPE && receiverId != null, ErrorCode.GROUP_TYPE_ERROR);
+        ThrowUtils.throwIf(sessionType == null
+                        || (!Objects.equals(sessionType, SessionTypeConstant.SIGNAL_TYPE)
+                        && !Objects.equals(sessionType, SessionTypeConstant.GROUP_TYPE)),
+                ErrorCode.PARAMS_ERROR, "仅支持单聊或群聊发送红包");
+        ThrowUtils.throwIf(Objects.equals(sessionType, SessionTypeConstant.SIGNAL_TYPE) && receiverId == null, ErrorCode.SIGNAL_TYPE_ERROR);
+        ThrowUtils.throwIf(Objects.equals(sessionType, SessionTypeConstant.GROUP_TYPE) && receiverId != null, ErrorCode.GROUP_TYPE_ERROR);
     }
 
     @Override

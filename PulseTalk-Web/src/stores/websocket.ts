@@ -10,6 +10,7 @@ export type WsStatus = 'disconnected' | 'connecting' | 'connected' | 'reconnecti
 
 type ChatMessageHandler = (msg: MessageResponse) => void
 type SystemNotificationHandler = (notice: SystemNotificationMessage) => void
+type ReconnectHandler = () => void
 
 export const useWebSocketStore = defineStore('websocket', () => {
   const status = ref<WsStatus>('disconnected')
@@ -19,11 +20,16 @@ export const useWebSocketStore = defineStore('websocket', () => {
 
   let socket: WebSocket | null = null
   let heartbeatTimer: number | null = null
+  let pongTimer: number | null = null
   let reconnectTimer: number | null = null
   let manualClose = false
+  let connectEpoch = 0
+  let wasDisconnected = false
 
   const chatListeners = new Set<ChatMessageHandler>()
   const notificationListeners = new Set<SystemNotificationHandler>()
+  const reconnectListeners = new Set<ReconnectHandler>()
+  const disconnectListeners = new Set<ReconnectHandler>()
 
   const isConnected = computed(() => status.value === 'connected')
 
@@ -37,24 +43,42 @@ export const useWebSocketStore = defineStore('websocket', () => {
     return `${protocol}${rawUri}`
   }
 
+  function clearPongTimer() {
+    if (pongTimer !== null) {
+      window.clearTimeout(pongTimer)
+      pongTimer = null
+    }
+  }
+
   function clearTimers() {
     if (heartbeatTimer !== null) {
       window.clearInterval(heartbeatTimer)
       heartbeatTimer = null
     }
+    clearPongTimer()
     if (reconnectTimer !== null) {
       window.clearTimeout(reconnectTimer)
       reconnectTimer = null
     }
   }
 
-  function startHeartbeat() {
+  function startHeartbeat(targetWs: WebSocket) {
     if (heartbeatTimer !== null) {
       window.clearInterval(heartbeatTimer)
     }
+    clearPongTimer()
     heartbeatTimer = window.setInterval(() => {
-      if (socket && socket.readyState === WebSocket.OPEN) {
-        socket.send('ping')
+      if (socket === targetWs && targetWs.readyState === WebSocket.OPEN) {
+        targetWs.send('ping')
+        if (pongTimer === null) {
+          pongTimer = window.setTimeout(() => {
+            pongTimer = null
+            if (socket === targetWs && targetWs.readyState === WebSocket.OPEN) {
+              lastError.value = '心跳超时，正在重连'
+              targetWs.close(4000, 'heartbeat timeout')
+            }
+          }, 10000)
+        }
       }
     }, 25000)
   }
@@ -65,18 +89,22 @@ export const useWebSocketStore = defineStore('websocket', () => {
     if (!token) return
     if (reconnectTimer !== null) return
 
+    const epoch = connectEpoch
     reconnectAttempt.value += 1
     const delay = Math.min(2000 * Math.pow(2, reconnectAttempt.value - 1), 30000)
     status.value = 'reconnecting'
     reconnectTimer = window.setTimeout(async () => {
       reconnectTimer = null
+      if (manualClose || epoch !== connectEpoch) return
       const userStore = useUserStore()
       const freshUri = await userStore.getLatestNettyUri()
+      if (manualClose || epoch !== connectEpoch) return
       connect(freshUri)
     }, delay)
   }
 
   function handleRawMessage(raw: string) {
+    clearPongTimer()
     if (raw === 'pong') {
       return
     }
@@ -115,6 +143,7 @@ export const useWebSocketStore = defineStore('websocket', () => {
       return
     }
 
+    connectEpoch += 1
     manualClose = false
     clearTimers()
     const targetUrl = buildWsUrl(rawNettyUri || useUserStore().userInfo?.nettyUri)
@@ -129,13 +158,19 @@ export const useWebSocketStore = defineStore('websocket', () => {
 
       ws.onopen = () => {
         if (socket !== ws) return
+        const isReconnect = wasDisconnected
+        wasDisconnected = false
         status.value = 'connected'
         reconnectAttempt.value = 0
         lastError.value = ''
-        startHeartbeat()
+        startHeartbeat(ws)
+        if (isReconnect) {
+          reconnectListeners.forEach((fn) => fn())
+        }
       }
 
       ws.onmessage = (event: MessageEvent) => {
+        if (socket !== ws) return
         if (typeof event.data === 'string') {
           handleRawMessage(event.data)
         }
@@ -150,15 +185,18 @@ export const useWebSocketStore = defineStore('websocket', () => {
         if (socket !== ws) return
         socket = null
         clearTimers()
+        disconnectListeners.forEach((fn) => fn())
         if (manualClose) {
           status.value = 'disconnected'
           return
         }
+        wasDisconnected = true
         lastError.value = event.reason || `连接已断开 (code=${event.code})`
         status.value = 'disconnected'
         scheduleReconnect()
       }
     } catch (err) {
+      wasDisconnected = true
       lastError.value = err instanceof Error ? err.message : 'WebSocket 创建失败'
       status.value = 'disconnected'
       scheduleReconnect()
@@ -166,7 +204,9 @@ export const useWebSocketStore = defineStore('websocket', () => {
   }
 
   function disconnect() {
+    connectEpoch += 1
     manualClose = true
+    wasDisconnected = false
     reconnectAttempt.value = 0
     clearTimers()
     if (socket) {
@@ -202,6 +242,20 @@ export const useWebSocketStore = defineStore('websocket', () => {
     }
   }
 
+  function onReconnect(handler: ReconnectHandler): () => void {
+    reconnectListeners.add(handler)
+    return () => {
+      reconnectListeners.delete(handler)
+    }
+  }
+
+  function onDisconnect(handler: ReconnectHandler): () => void {
+    disconnectListeners.add(handler)
+    return () => {
+      disconnectListeners.delete(handler)
+    }
+  }
+
   return {
     status,
     lastError,
@@ -212,6 +266,8 @@ export const useWebSocketStore = defineStore('websocket', () => {
     disconnect,
     sendJson,
     onChatMessage,
-    onSystemNotification
+    onSystemNotification,
+    onReconnect,
+    onDisconnect
   }
 })

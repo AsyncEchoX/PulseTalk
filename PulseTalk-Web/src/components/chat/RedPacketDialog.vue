@@ -20,7 +20,14 @@
       </el-form-item>
 
       <el-form-item v-if="sessionType === SessionType.GROUP" label="红包个数">
-        <el-input-number v-model="form.totalCount" :min="1" :max="100" style="width: 100%" />
+        <el-input-number
+          v-model="form.totalCount"
+          :min="1"
+          :max="100"
+          :precision="0"
+          :step-strictly="true"
+          style="width: 100%"
+        />
       </el-form-item>
 
       <el-form-item label="祝福语">
@@ -72,16 +79,32 @@ watch(visible, (open) => {
 
 async function submit() {
   if (submitting.value) return
+  const count = props.sessionType === SessionType.SINGLE ? 1 : Math.floor(Number(form.totalCount))
+  const amount = Number(form.totalAmount)
+  if (!Number.isFinite(amount) || amount <= 0) {
+    ElMessage.warning('请输入有效的红包总金额')
+    return
+  }
+  if (!Number.isInteger(count) || count < 1) {
+    ElMessage.warning('请输入有效的红包个数')
+    return
+  }
+  if (amount + 1e-9 < count * 0.01) {
+    ElMessage.warning('红包总金额不能少于红包数量（每个红包至少 0.01 元）')
+    return
+  }
   submitting.value = true
   try {
     await props.onSubmit({
       redPacketType: props.sessionType === SessionType.SINGLE ? 0 : form.redPacketType,
-      totalAmount: form.totalAmount,
-      totalCount: props.sessionType === SessionType.SINGLE ? 1 : form.totalCount,
+      totalAmount: amount,
+      totalCount: count,
       redPacketWrapperText: form.redPacketWrapperText.trim() || '恭喜发财，大吉大利'
     })
     ElMessage.success('红包已发出')
     visible.value = false
+  } catch {
+    // 错误提示已在拦截器处理
   } finally {
     submitting.value = false
   }

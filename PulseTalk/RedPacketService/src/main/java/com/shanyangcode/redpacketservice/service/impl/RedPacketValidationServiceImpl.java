@@ -62,12 +62,14 @@ public class RedPacketValidationServiceImpl implements RedPacketValidationServic
         validateSenderStatus(senderId);
 
         // 2. 根据会话类型进行不同校验
-        if (SessionTypeConstant.SIGNAL_TYPE == sessionType) {
+        if (java.util.Objects.equals(SessionTypeConstant.SIGNAL_TYPE, sessionType)) {
             validateSingleChatPermission(request);          // 保持不变
-        } else if (SessionTypeConstant.GROUP_TYPE == sessionType) {
+        } else if (java.util.Objects.equals(SessionTypeConstant.GROUP_TYPE, sessionType)) {
             List<Long> memberIds = validateGroupChatPermission(request);
             log.debug("红包发送权限校验通过，senderId={}, sessionType={}", senderId, sessionType);
             return memberIds;
+        } else {
+            throw new BusinessException(PARAMS_ERROR.getCode(), "仅支持单聊或群聊发送红包");
         }
 
         log.debug("红包发送权限校验通过，senderId={}, sessionType={}", senderId, sessionType);

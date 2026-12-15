@@ -19,7 +19,7 @@
 
       <div class="sub-actions">
         <el-button link :icon="ChatLineRound" type="primary" @click="createGroupVisible = true">发起群聊</el-button>
-        <el-button link :loading="friendStore.loadingFriends" :icon="Refresh" type="info" @click="friendStore.fetchFriends()">刷新列表</el-button>
+        <el-button link :loading="friendStore.loadingFriends" :icon="Refresh" type="info" @click="friendStore.fetchFriends(searchKey.trim())">刷新列表</el-button>
       </div>
 
       <div v-loading="friendStore.loadingFriends" class="friend-list panel-items">
@@ -97,13 +97,13 @@
     </div>
 
     <AddFriendDialog v-model="addFriendVisible" />
-    <CreateGroupDialog v-model="createGroupVisible" />
+    <CreateGroupDialog v-model="createGroupVisible" @created="onGroupCreated" />
   </div>
 </template>
 
 <script setup lang="ts">
 import MediaAvatar from '@/components/MediaAvatar.vue'
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { ArrowLeft, ChatLineRound, Plus, Refresh, Search } from '@element-plus/icons-vue'
@@ -137,8 +137,20 @@ let filterTimer: number | null = null
 function handleFilter() {
   if (filterTimer) window.clearTimeout(filterTimer)
   filterTimer = window.setTimeout(() => {
+    filterTimer = null
     friendStore.fetchFriends(searchKey.value.trim())
   }, 250)
+}
+
+onUnmounted(() => {
+  if (filterTimer) {
+    window.clearTimeout(filterTimer)
+    filterTimer = null
+  }
+})
+
+function onGroupCreated() {
+  router.push({ path: '/chat', state: { openConversation: true } })
 }
 
 async function openFriend(id: string) {

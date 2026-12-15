@@ -4,6 +4,7 @@ package com.shanyangcode.userservice.controller;
 import com.shanyangcode.common.common.BaseResponse;
 import com.shanyangcode.common.common.ErrorCode;
 import com.shanyangcode.common.common.ResultUtils;
+import com.shanyangcode.common.exception.BusinessException;
 import com.shanyangcode.common.exception.ThrowUtils;
 import com.shanyangcode.common.utils.JwtUtil;
 
@@ -77,8 +78,31 @@ public class UserController {
 
 
     @GetMapping("/uploadUrl")
-    public BaseResponse<UploadUrlResponse> getUploadUrl(@RequestParam String fileName) {
+    public BaseResponse<UploadUrlResponse> getUploadUrl(
+            @RequestHeader(value = "Access-Token", required = false) String accessToken,
+            @RequestParam String fileName) {
+        validateUploadFileName(accessToken, fileName);
         return ResultUtils.success(userService.uploadUrl(fileName));
+    }
+
+    static void validateUploadFileName(String accessToken, String fileName) {
+        if (StringUtils.isBlank(fileName)
+                || fileName.contains("/")
+                || fileName.contains("\\")
+                || fileName.contains("..")
+                || fileName.chars().anyMatch(Character::isISOControl)) {
+            throw new BusinessException(ErrorCode.PARAMS_ERROR, "非法文件名");
+        }
+        if (StringUtils.isNotBlank(accessToken)) {
+            Claims claims = JwtUtil.parse(accessToken);
+            if (claims == null || StringUtils.isBlank(claims.getSubject())) {
+                throw new BusinessException(ErrorCode.NOT_LOGIN_ERROR);
+            }
+            String callerId = claims.getSubject();
+            if (!fileName.startsWith(callerId + "_") && !fileName.startsWith("chat_" + callerId + "_")) {
+                throw new BusinessException(ErrorCode.NO_AUTH_ERROR, "无权为他人路径生成上传签名");
+            }
+        }
     }
 
     @PostMapping("/media/read-url")
