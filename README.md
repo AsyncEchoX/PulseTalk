@@ -1,5 +1,7 @@
 # 脉语 PulseTalk
 
+[个人 AI 模型设置与密钥管理](docs/model-settings.md)
+
 基于 **Spring Cloud、Netty WebSocket 和 Vue 3** 的即时通信系统。支持好友与群组聊天、图片、红包、全文搜索，以及能连续看图的通义千问助手。
 
 [快速启动](#快速启动windows-本地开发) · [设计方案](docs/PulseTalk-core-plan.md) · [升级、协议与实测结果](docs/messaging-verification.md) · [复跑压测](docs/messaging-load.md)
@@ -87,10 +89,10 @@ PulseTalk-Web/       前端工程（Vue 3 + Pinia + Element Plus + SCSS）
 **已有数据的环境**请先备份 MySQL，保留现有 `.env.local` 与数据卷。新版基础设施脚本会自动应用可重复执行的 [02-messaging.sql](PulseTalk/docker/mysql/init/02-messaging.sql)。自管 MySQL 8 需在更新服务前手动执行此文件。离线消息服务会分批为旧记录建立索引。
 
 ```powershell
-# 1. 配置环境变量（含 MySQL/Redis/PG 密码、QWEN_API_KEY 等）
+# 1. 配置环境变量（含 MySQL/Redis/PG 密码、DASHSCOPE_API_KEY 等）
 Set-Location PulseTalk
 if (-not (Test-Path .env.local)) { Copy-Item .env.local.example .env.local }
-# 首次启动前编辑 .env.local，将百炼 API Key 仅保存在后端环境中
+# 首次启动前编辑 .env.local。如需服务器默认模型，可设置 DASHSCOPE_API_KEY，非空的 QWEN_API_KEY 优先。
 
 # 2. 启动中间件（MySQL 3307 / Redis 16379 / Nacos 8848 / Kafka 19092 / MinIO 19000 / Canal 11112 / pgvector 54328）
 .\start-infrastructure.ps1

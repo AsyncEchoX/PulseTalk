@@ -37,7 +37,7 @@
 ## 三、启动前配置（`.env.local`）
 
 项目根目录已提供 `.env.local.example`（模板）和 `.env.local`（已写入 `.gitignore`）：
-- `QWEN_API_KEY`：用于 `AiService` 调用 DashScope (`qwen4-max` & `text-embedding-v4`)。
+- 在启动后端的终端中设置 `DASHSCOPE_API_KEY`，即可让 `AiService` 的聊天、看图和向量检索共用百炼密钥。也可以在后端的 `.env.local` 中填写。若要单独指定 PulseTalk 的密钥，可设置 `QWEN_API_KEY`，非空时优先使用。两项均未设置时，服务可以启动，AI 调用和知识库导入会停用。更改后请重启 `AiService`。
 - `BIGMODEL_MCP_ENABLED=false`、`BIGMODEL_API_KEY=placeholder-...`：默认关闭智谱 MCP 联网搜索以免缺少 Key 导致 `AiService` 启动失败；如需启用请填入真实 Key 并设为 `true`。
 - `MAIL_USERNAME` / `MAIL_PASSWORD`：发送真实邮箱验证码或 AI 邮件工具前，请替换为你的 QQ 邮箱及 SMTP 授权码。
 

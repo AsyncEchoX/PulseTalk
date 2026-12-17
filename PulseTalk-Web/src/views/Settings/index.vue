@@ -35,6 +35,8 @@
         </div>
       </el-card>
 
+      <ModelSettings />
+
       <el-card shadow="never" class="setting-card surface">
         <template #header>
           <div class="card-title"><el-icon><Connection /></el-icon>实时连接</div>
@@ -66,6 +68,7 @@
 </template>
 
 <script setup lang="ts">
+import ModelSettings from './ModelSettings.vue'
 import { Camera, Connection, Refresh, User } from '@element-plus/icons-vue'
 import MediaAvatar from '@/components/MediaAvatar.vue'
 import { ref } from 'vue'

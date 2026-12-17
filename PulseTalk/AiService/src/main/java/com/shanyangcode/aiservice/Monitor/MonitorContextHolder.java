@@ -1,11 +1,24 @@
 package com.shanyangcode.aiservice.Monitor;
 
-import lombok.extern.slf4j.Slf4j;
+import reactor.core.publisher.Flux;
 
-@Slf4j
+import java.util.function.Supplier;
+
 public class MonitorContextHolder {
 
-    private static final ThreadLocal<MonitorContext> CONTEXT_HOLDER = new InheritableThreadLocal<>();
+    private static final ThreadLocal<MonitorContext> CONTEXT_HOLDER = new ThreadLocal<>();
+
+    public static Flux<String> monitorStream(MonitorContext context, Supplier<Flux<String>> source) {
+        return Flux.create(sink -> {
+            setContext(context);
+            try {
+                sink.onDispose(source.get().subscribe(sink::next, sink::error, sink::complete));
+            } finally {
+                // Clear on the subscribing worker, even when completion comes from a different thread.
+                clearContext();
+            }
+        });
+    }
 
     /**
      * 设置监控上下文

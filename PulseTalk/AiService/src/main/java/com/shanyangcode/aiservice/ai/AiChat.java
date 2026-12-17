@@ -12,13 +12,11 @@ import reactor.core.publisher.Flux;
 public interface AiChat {
 
     @SystemMessage(fromResource = "system-prompt/chat-bot.txt")
-    String chat(@MemoryId Long sessionId, @UserMessage String prompt);
+    String chat(@MemoryId String memoryId, @UserMessage String prompt);
 
 
     @SystemMessage(fromResource = "system-prompt/chat-bot.txt")
-    Flux<String> streamChat(@MemoryId Long sessionId, @UserMessage String prompt);
+    Flux<String> streamChat(@MemoryId String memoryId, @UserMessage String prompt);
 
 
-    @SystemMessage(fromResource = "system-prompt/chat-summary.txt")
-    String chatSummary(@UserMessage String prompt);
 }

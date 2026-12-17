@@ -20,3 +20,6 @@ logs/
 # 系统文件
 .DS_Store
 Thumbs.db
+
+# Local master key for per-user model settings
+model-settings.key

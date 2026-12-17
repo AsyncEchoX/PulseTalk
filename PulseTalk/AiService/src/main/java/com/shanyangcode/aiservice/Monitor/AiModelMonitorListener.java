@@ -3,6 +3,7 @@ package com.shanyangcode.aiservice.Monitor;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Map;
+import java.util.Objects;
 
 import dev.langchain4j.model.chat.listener.ChatModelErrorContext;
 import dev.langchain4j.model.chat.listener.ChatModelListener;
@@ -37,8 +38,7 @@ public class AiModelMonitorListener implements ChatModelListener {
         MonitorContext context = MonitorContextHolder.getContext();
 
         if (context == null) {
-            // 记录错误日志
-            log.error("MonitorContext is null when processing request");
+            // Stateless summaries have no user or session identifiers.
             return;
         }
         String userId = context.getUserId() != null ? context.getUserId().toString() : "unknown";
@@ -61,12 +61,11 @@ public class AiModelMonitorListener implements ChatModelListener {
         MonitorContext context = (MonitorContext) attributes.get(MONITOR_CONTEXT_KEY);
 
         if (context == null) {
-            log.warn("监控上下文丢失，无法记录响应指标 - Model: {}", responseContext.chatResponse().modelName());
             return;
         }
         
-        String userId = context.getUserId().toString();
-        String sessionId = context.getSessionId().toString();
+        String userId = Objects.toString(context.getUserId(), "unknown");
+        String sessionId = Objects.toString(context.getSessionId(), "unknown");
         // 2. 计算耗时
         Duration durationMs = calculateDuration(attributes);
 
@@ -87,30 +86,24 @@ public class AiModelMonitorListener implements ChatModelListener {
 
     @Override
     public void onError(ChatModelErrorContext errorContext) {
-        MonitorContext context = MonitorContextHolder.getContext();
-
         Map<Object, Object> attributes = errorContext.attributes();
         Duration durationMs = calculateDuration(attributes);
+        MonitorContext context = (MonitorContext) attributes.get(MONITOR_CONTEXT_KEY);
+        // Provider messages may contain echoed credentials or request content.
+        String errorType = errorContext.error().getClass().getSimpleName();
+        log.error("AI 请求失败 | 耗时: {}ms | 错误类型: {}", durationMs.toMillis(), errorType);
 
         if (context == null) {
-            // 尝试从 attributes 补救
-            context = (MonitorContext) errorContext.attributes().get(MONITOR_CONTEXT_KEY);
-        }
-
-        if (context == null) {
-            log.warn("监控上下文丢失，无法记录错误指标 - Error: {}", errorContext.error().getMessage());
             return;
         }
         
-        String userId = context.getUserId().toString();
-        String sessionId = context.getSessionId().toString();
-        String modelName = errorContext.chatRequest().modelName();
-        String errorMessage = errorContext.error().getMessage();
-        log.error("AI 请求失败 | 耗时: {}ms | 错误原因: {}", durationMs.toMillis(), errorContext.error().getMessage());
+        String userId = Objects.toString(context.getUserId(), "unknown");
+        String sessionId = Objects.toString(context.getSessionId(), "unknown");
+        String modelName = Objects.toString(errorContext.chatRequest().modelName(), "unknown");
 
         // 记录失败请求
         aiModelMetricsCollector.recordRequest(userId, sessionId, modelName, "error");
-        aiModelMetricsCollector.recordError(userId, sessionId, modelName, errorMessage);
+        aiModelMetricsCollector.recordError(userId, sessionId, modelName, errorType);
         aiModelMetricsCollector.recordResponseTime(userId, sessionId, modelName, durationMs);
     }
 

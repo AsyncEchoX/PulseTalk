@@ -3,6 +3,8 @@ package com.shanyangcode.aiservice.job;
 import com.shanyangcode.aiservice.config.EmbeddingStoreConfig;
 import dev.langchain4j.data.document.Document;
 import dev.langchain4j.data.document.loader.FileSystemDocumentLoader;
+import dev.langchain4j.model.embedding.DisabledEmbeddingModel;
+import dev.langchain4j.model.embedding.EmbeddingModel;
 import dev.langchain4j.store.embedding.EmbeddingStoreIngestor;
 import jakarta.annotation.Resource;
 import lombok.extern.slf4j.Slf4j;
@@ -29,8 +31,15 @@ public class RagDataLoader implements CommandLineRunner {
     @Resource
     private EmbeddingStoreConfig storeConfig;
 
+    @Resource
+    private EmbeddingModel embeddingModel;
+
     @Override
     public void run(String... args) {
+        if (embeddingModel instanceof DisabledEmbeddingModel) {
+            log.info("RAG - 未配置百炼 API Key，跳过文档导入");
+            return;
+        }
         log.info("RAG - 开始加载本地基础文档，路径: {}", docsPath);
         try {
 
@@ -47,7 +56,7 @@ public class RagDataLoader implements CommandLineRunner {
                 log.warn("RAG - 指定路径下未发现文档");
             }
         } catch (Exception e) {
-            log.error("RAG - 加载本地文档失败", e);
+            log.error("RAG - 加载本地文档失败，原因 {}", e.getClass().getSimpleName());
         }
     }
 }

@@ -1,4 +1,4 @@
-﻿﻿param(
+﻿param(
     [switch]$IncludeCanal = $true
 )
 
@@ -26,7 +26,9 @@ Get-Content $envFile -Encoding UTF8 | ForEach-Object {
         if ($idx -gt 0) {
             $k = $line.Substring(0, $idx).Trim()
             $v = $line.Substring($idx + 1).Trim()
-            [Environment]::SetEnvironmentVariable($k, $v, "Process")
+            if ($k -notin @("DASHSCOPE_API_KEY", "QWEN_API_KEY", "PULSETALK_MODEL_MASTER_KEY")) {
+                [Environment]::SetEnvironmentVariable($k, $v, "Process")
+            }
         }
     }
 }

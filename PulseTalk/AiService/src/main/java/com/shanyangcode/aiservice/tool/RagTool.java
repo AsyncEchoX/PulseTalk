@@ -31,7 +31,7 @@ public class RagTool {
      */
     @Tool("当用户想要保存问答对、知识点或者向知识库添加新信息时调用此工具。将问题、答案和目标文件名作为参数。")
     public String addKnowledgeToRag(String question, String answer, String fileName) {
-        log.info("Tool 调用: 正在保存知识 - Q: {}, file: {}", question, fileName);
+        log.info("开始保存知识库条目");
 
         // 1. 格式化内容
         String formattedContent = String.format("### Q：%s\n\nA：%s", question, answer);
@@ -62,8 +62,8 @@ public class RagTool {
             log.info("Tool 执行成功: 知识已同步至 RAG");
             return "成功！已将该知识点保存到文档 [" + fileName + "] 并同步至向量数据库。";
         } catch (Exception e) {
-            log.error("RAG - 向量化失败", e);
-            return "文件写入成功，但向量数据库更新失败：" + e.getMessage();
+            log.error("RAG - 向量化失败，原因 {}", e.getClass().getSimpleName());
+            return "文件写入成功，但向量数据库更新失败。";
         }
     }
 

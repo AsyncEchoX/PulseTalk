@@ -33,12 +33,8 @@ langchain4j:
       chat-model:
         model-name: ${QWEN_CHAT_MODEL:qwen4-max}
         api-key: ${QWEN_API_KEY:}
-      streaming-chat-model:
-        model-name: ${QWEN_CHAT_MODEL:qwen4-max}
-        api-key: ${QWEN_API_KEY:}
       embedding-model:
         model-name: text-embedding-v4
-        api-key: ${QWEN_API_KEY:}
 
 
 bigmodel:

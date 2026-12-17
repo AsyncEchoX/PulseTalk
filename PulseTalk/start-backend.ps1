@@ -21,7 +21,11 @@ Get-Content $envFile -Encoding UTF8 | ForEach-Object {
         if ($idx -gt 0) {
             $k = $line.Substring(0, $idx).Trim()
             $v = $line.Substring($idx + 1).Trim()
-            [Environment]::SetEnvironmentVariable($k, $v, "Process")
+            # Reuse exported credentials even when an old .env.local still has an example value.
+            if ($k -notin @("DASHSCOPE_API_KEY", "QWEN_API_KEY", "PULSETALK_MODEL_MASTER_KEY") -or
+                [string]::IsNullOrWhiteSpace([Environment]::GetEnvironmentVariable($k, "Process"))) {
+                [Environment]::SetEnvironmentVariable($k, $v, "Process")
+            }
         }
     }
 }
@@ -129,13 +133,27 @@ foreach ($svc in $TargetServices) {
     )
 
     Write-Host "`n正在启动 [$name] (端口: $($allPorts -join ', '))..." -ForegroundColor Cyan
-    $proc = Start-Process -FilePath $JavaExe `
-        -ArgumentList $argList `
-        -WorkingDirectory $RootDir `
-        -RedirectStandardOutput $outLog `
-        -RedirectStandardError $errLog `
-        -WindowStyle Hidden `
-        -PassThru
+    # Only AiService needs the model credentials. Restore this shell even on startup failure.
+    $hidden = @{}
+    try {
+        if ($name -ne "AiService") {
+            foreach ($key in @("DASHSCOPE_API_KEY", "QWEN_API_KEY", "PULSETALK_MODEL_MASTER_KEY")) {
+                $hidden[$key] = [Environment]::GetEnvironmentVariable($key, "Process")
+                [Environment]::SetEnvironmentVariable($key, $null, "Process")
+            }
+        }
+        $proc = Start-Process -FilePath $JavaExe `
+            -ArgumentList $argList `
+            -WorkingDirectory $RootDir `
+            -RedirectStandardOutput $outLog `
+            -RedirectStandardError $errLog `
+            -WindowStyle Hidden `
+            -PassThru
+    } finally {
+        foreach ($key in $hidden.Keys) {
+            [Environment]::SetEnvironmentVariable($key, $hidden[$key], "Process")
+        }
+    }
 
     $PidMap[$name] = $proc.Id
     $PidMap | ConvertTo-Json | Set-Content -Path $PidFile -Encoding UTF8

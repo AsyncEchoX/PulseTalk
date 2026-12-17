@@ -13,7 +13,11 @@ services:
       - JAVA_OPTS=-Duser.timezone=Asia/Shanghai -Xms256m -Xmx768m -XX:+HeapDumpOnOutOfMemoryError
       - TZ=Asia/Shanghai
       - SPRING_PROFILES_ACTIVE=prod
+      - DASHSCOPE_API_KEY=${DASHSCOPE_API_KEY:-}
+      - QWEN_API_KEY=${QWEN_API_KEY:-}
+      - PULSETALK_MODEL_MASTER_KEY=${PULSETALK_MODEL_MASTER_KEY:-}
     volumes:
+      - ai_model_keys:/home/appuser/.pulsetalk
       - ai_docs:/data/docs          # 命名卷，路径对齐 yml，且可写（insert 接口要写）
     extra_hosts:
       - "host.docker.internal:host-gateway"   # 容器内访问宿主机上的 mysql/redis/nacos/pgvector
@@ -118,3 +122,4 @@ services:
 
 volumes:
   ai_docs:
+  ai_model_keys:

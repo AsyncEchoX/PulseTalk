@@ -2,6 +2,7 @@ package com.shanyangcode.aiservice.ai;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.shanyangcode.aiservice.config.DashScopeModelConfig;
 import com.shanyangcode.common.model.dto.ChatRequest;
 import com.sun.net.httpserver.HttpServer;
 import dev.langchain4j.data.message.AiMessage;
@@ -27,11 +28,15 @@ import static org.junit.jupiter.api.Assertions.*;
 class VisionChatTest {
     private final InMemoryChatMemoryStore store = new InMemoryChatMemoryStore();
 
-    private VisionChat service(String url, String key) throws Exception {
+    private final VisionChat vision = new VisionChat(new ClassPathResource("system-prompt/chat-bot.txt"));
+
+    VisionChatTest() throws Exception {}
+
+    private ChatSession session(String url, String key) {
         var model = OpenAiChatModel.builder().apiKey(key).baseUrl(url).modelName("qwen4-max")
                 .timeout(Duration.ofSeconds(60)).maxRetries(0).build();
         var streaming = OpenAiStreamingChatModel.builder().apiKey(key).baseUrl(url).modelName("qwen4-max").build();
-        return new VisionChat(model, streaming, store, new ClassPathResource("system-prompt/chat-bot.txt"));
+        return new ChatSession(model, streaming, false, "123", store);
     }
 
     private ChatRequest question() throws Exception {
@@ -68,19 +73,19 @@ class VisionChatTest {
         });
         server.start();
         try {
-            var vision = service("http://127.0.0.1:" + server.getAddress().getPort() + "/v1", "test");
+            var session = session("http://127.0.0.1:" + server.getAddress().getPort() + "/v1", "test");
             var request = question();
-            assertEquals("蓝色", vision.chat(request));
+            assertEquals("蓝色", vision.chat(request, session));
             var json = requests.get(0);
             assertEquals("qwen4-max", json.get("model").asText());
             var content = json.at("/messages/1/content");
             assertTrue(content.at("/0/image_url/url").asText().startsWith("data:image/png;base64,"));
             assertEquals(request.getPrompt(), content.at("/1/text").asText());
-            var history = store.getMessages(123L);
+            var history = store.getMessages("123");
             assertTrue(((UserMessage) history.get(0)).hasSingleText());
             assertEquals("蓝色", ((AiMessage) history.get(1)).text());
             request.setPrompt(null);
-            assertEquals("蓝色", vision.stream(request).blockLast(Duration.ofSeconds(10)));
+            assertEquals("蓝色", vision.stream(request, session).blockLast(Duration.ofSeconds(10)));
             assertTrue(requests.get(1).at("/messages/3/content/1/text").asText().contains("图片"));
         } finally {
             server.stop(0);
@@ -89,23 +94,25 @@ class VisionChatTest {
 
     @Test
     void invalidInputNeverCallsProvider() throws Exception {
-        var service = service("http://127.0.0.1:1", "test");
+        var session = session("http://127.0.0.1:1", "test");
         var request = question();
         request.setPrompt("杀");
-        assertThrows(IllegalArgumentException.class, () -> service.chat(request));
+        assertThrows(IllegalArgumentException.class, () -> vision.chat(request, session));
         request.setPrompt("");
         request.setImage(new byte[50]);
-        assertThrows(IllegalArgumentException.class, () -> service.chat(request));
+        assertThrows(IllegalArgumentException.class, () -> vision.chat(request, session));
         request.setImage(new byte[10 * 1024 * 1024 + 1]);
-        assertThrows(IllegalArgumentException.class, () -> service.chat(request));
-        assertTrue(store.getMessages(123L).isEmpty());
+        assertThrows(IllegalArgumentException.class, () -> vision.chat(request, session));
+        assertTrue(store.getMessages("123").isEmpty());
     }
 
     @Test
     @EnabledIfEnvironmentVariable(named = "PULSETALK_LIVE_VISION_TEST", matches = "true")
     void realModelReadsSyntheticBlueSquare() throws Exception {
         String endpoint = System.getenv().getOrDefault("QWEN_BASE_URL", "https://dashscope.aliyuncs.com/compatible-mode/v1");
-        var vision = service(endpoint, System.getenv("QWEN_API_KEY"));
-        assertTrue(vision.chat(question()).contains("蓝"));
+        String key = DashScopeModelConfig.resolveApiKey(System.getenv("QWEN_API_KEY"), System.getenv("DASHSCOPE_API_KEY"));
+        assertFalse(key.isBlank(), "Set DASHSCOPE_API_KEY or QWEN_API_KEY for the live test");
+        var session = session(endpoint, key);
+        assertTrue(vision.chat(question(), session).contains("蓝"));
     }
 }

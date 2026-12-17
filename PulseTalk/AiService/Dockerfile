@@ -18,7 +18,7 @@ COPY target/AiService-0.0.1-SNAPSHOT.jar app.jar
 
 COPY src/main/resources/docs/ /init-docs/
 
-RUN mkdir -p /data/docs /home/appuser/nacos/naming/public && \
+RUN mkdir -p /data/docs /home/appuser/.pulsetalk /home/appuser/nacos/naming/public && \
     chown -R appuser:appgroup /app /init-docs /data /home/appuser
 
 USER appuser
