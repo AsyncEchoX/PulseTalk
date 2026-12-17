@@ -15,7 +15,7 @@
 
 ### 1.1 先统一“已发送”的含义
 
-[前端发送和重试](https://github.com/jcp05204-sudo/PulseTalk/blob/07eb518e76d6be4164b258b46bda6002b79af47e/PulseTalk-Web/src/stores/chat.ts#L620)已复用请求编号，但 AI 会话当前在浏览器写入 WebSocket 后就标记成功。[服务端发送入口](https://github.com/jcp05204-sudo/PulseTalk/blob/07eb518e76d6be4164b258b46bda6002b79af47e/PulseTalk/RealTimeService/src/main/java/com/shanyangcode/realtimeservice/websocket/WebSocketHandel.java#L164)每次生成新消息 ID，并分别投递存储和推送。现有[消息表](https://github.com/jcp05204-sudo/PulseTalk/blob/07eb518e76d6be4164b258b46bda6002b79af47e/PulseTalk/docker/mysql/init/01-schema.sql#L75)只按服务端 ID 唯一，无法识别两次来自客户端的同一请求。
+[前端发送和重试](https://github.com/AsyncEchoX/PulseTalk/blob/07eb518e76d6be4164b258b46bda6002b79af47e/PulseTalk-Web/src/stores/chat.ts#L620)已复用请求编号，但 AI 会话当前在浏览器写入 WebSocket 后就标记成功。[服务端发送入口](https://github.com/AsyncEchoX/PulseTalk/blob/07eb518e76d6be4164b258b46bda6002b79af47e/PulseTalk/RealTimeService/src/main/java/com/shanyangcode/realtimeservice/websocket/WebSocketHandel.java#L164)每次生成新消息 ID，并分别投递存储和推送。现有[消息表](https://github.com/AsyncEchoX/PulseTalk/blob/07eb518e76d6be4164b258b46bda6002b79af47e/PulseTalk/docker/mysql/init/01-schema.sql#L75)只按服务端 ID 唯一，无法识别两次来自客户端的同一请求。
 
 | 界面状态 | 触发条件 | 用户操作 |
 | --- | --- | --- |
@@ -51,9 +51,9 @@ sequenceDiagram
     end
 ```
 
-1. **发送端**在首次点击时由 [createClientMessageId](https://github.com/jcp05204-sudo/PulseTalk/blob/07eb518e76d6be4164b258b46bda6002b79af47e/PulseTalk-Web/src/utils/format.ts#L80) 生成稳定的 `clientMessageId`，建议改成带前缀的随机 UUID。同一操作从上传完成到重试都复用它。图片请求仅带对象引用和附言。上传失败时保留预览，上传成功而消息失败时复用引用。
+1. **发送端**在首次点击时由 [createClientMessageId](https://github.com/AsyncEchoX/PulseTalk/blob/07eb518e76d6be4164b258b46bda6002b79af47e/PulseTalk-Web/src/utils/format.ts#L80) 生成稳定的 `clientMessageId`，建议改成带前缀的随机 UUID。同一操作从上传完成到重试都复用它。图片请求仅带对象引用和附言。上传失败时保留预览，上传成功而消息失败时复用引用。
 2. **RealTimeService**沿用通道身份、会话成员、好友和拉黑校验。把同步 JDBC 调用移到有界业务线程池，同一连接按入站顺序处理。`store-topic` 使用 `sessionId` 作为 key。新协议请求由该入口只写存储主题。参数或权限错误以 `msg.rejected` 返回，投递结果不明时进入查证流程。
-3. **OfflineDataService**在 [ConsumerOfflineService](https://github.com/jcp05204-sudo/PulseTalk/blob/07eb518e76d6be4164b258b46bda6002b79af47e/PulseTalk/OfflineDataService/src/main/java/com/shanyangcode/offlinedataservice/consumer/ConsumerOfflineService.java#L17) 调用独立事务方法。先校验有效身份和会话权限，锁定对应会话的序号行，查询幂等键。首次写入才分配下一个序号，写入消息和事件。服务端生成的候选 `messageId` 只有在提交后才能成为正式 ID。关闭新链路消费者的自动提交，数据库提交后再确认消费位置。数据库异常回滚并有限重试，耗尽后进入可追踪的失败队列。
+3. **OfflineDataService**在 [ConsumerOfflineService](https://github.com/AsyncEchoX/PulseTalk/blob/07eb518e76d6be4164b258b46bda6002b79af47e/PulseTalk/OfflineDataService/src/main/java/com/shanyangcode/offlinedataservice/consumer/ConsumerOfflineService.java#L17) 调用独立事务方法。先校验有效身份和会话权限，锁定对应会话的序号行，查询幂等键。首次写入才分配下一个序号，写入消息和事件。服务端生成的候选 `messageId` 只有在提交后才能成为正式 ID。关闭新链路消费者的自动提交，数据库提交后再确认消费位置。数据库异常回滚并有限重试，耗尽后进入可追踪的失败队列。
 4. **重复请求**使用 `(sender_id, session_id, client_message_id)` 唯一约束兜底。相同键和相同内容返回原 ID，仅给发起者补确认。重复确认通过定向控制帧送达，不再增加会话序号。相同键但正文、类型、接收者、引用或图片变更，返回 `IDEMPOTENCY_CONFLICT`。与幂等无关的主键冲突必须单独处理。不能沿用捕获所有 `DuplicateKeyException` 后直接视作成功的做法。
 5. **提交后推送**由 OfflineDataService 扫描待发布事件，按会话序号发布。收到 Kafka 成功回调后再标记已发布，失败退避重试。发送成功后服务崩溃可能令同一事件重投，消费端按 `(sessionId, seq)` 合并，AI 任务另按问题 ID 去重。通知事件只带必要标识，组装消息时复查当前状态，撤回后不能重放旧正文。
 
@@ -95,17 +95,17 @@ sequenceDiagram
 | `msg.recalled` | `sessionId, seq, messageId, recalledAt` | 原位换成撤回提示。与发送者 ACK 分离 |
 | `msg.rejected` | `sessionId, clientMessageId, code, retryable` | 仅发送者可见。错误码区分无权限、引用失效、请求冲突和繁忙 |
 
-**重连逻辑**　在 [syncAfterReconnect](https://github.com/jcp05204-sudo/PulseTalk/blob/07eb518e76d6be4164b258b46bda6002b79af47e/PulseTalk-Web/src/stores/chat.ts#L771) 补上增量同步。先注册实时监听，重取会话成员关系，再批量拉取每个会话缺失的事件。若本地连续处理至 380，先收到 382，就暂存 382 并补拉 381。只有连续应用后才推进游标。ACK、流式片段均不单独推进游标。前台恢复、网络切换和周期性轻量校验也要检查最后一个丢失的事件，即使之后没有新消息。
+**重连逻辑**　在 [syncAfterReconnect](https://github.com/AsyncEchoX/PulseTalk/blob/07eb518e76d6be4164b258b46bda6002b79af47e/PulseTalk-Web/src/stores/chat.ts#L771) 补上增量同步。先注册实时监听，重取会话成员关系，再批量拉取每个会话缺失的事件。若本地连续处理至 380，先收到 382，就暂存 382 并补拉 381。只有连续应用后才推进游标。ACK、流式片段均不单独推进游标。前台恢复、网络切换和周期性轻量校验也要检查最后一个丢失的事件，即使之后没有新消息。
 
 - 首次进入或日志已过期时，服务端在同一个一致性快照中返回最新一页和水位。清理失效的本地历史后重新建基线，向上翻页仍用原 `(createdTime, messageId)` 双游标。老客户端继续使用 `/history` 和 `/offline`。
 - 刷新页面后，只有本地同时保留了对应消息快照时才复用游标。未确认请求按账号隔离，在 IndexedDB 短期保存编号与必要元数据。恢复时先查证，只有原请求内容完整时才允许原样重发。退出登录清理本地状态，避免不同账号串数据。
-- 当前 [ChannelManager](https://github.com/jcp05204-sudo/PulseTalk/blob/07eb518e76d6be4164b258b46bda6002b79af47e/PulseTalk/RealTimeService/src/main/java/com/shanyangcode/realtimeservice/websocket/ChannelManager.java#L9) 维护进程内连接。首版按现有单实例验证。扩容时再加 Redis 在线节点路由和跨节点转发，保留事件补拉。用两实例分别连接甲、乙做独立验收。
+- 当前 [ChannelManager](https://github.com/AsyncEchoX/PulseTalk/blob/07eb518e76d6be4164b258b46bda6002b79af47e/PulseTalk/RealTimeService/src/main/java/com/shanyangcode/realtimeservice/websocket/ChannelManager.java#L9) 维护进程内连接。首版按现有单实例验证。扩容时再加 Redis 在线节点路由和跨节点转发，保留事件补拉。用两实例分别连接甲、乙做独立验收。
 
 ## 2. 聊天记录全文搜索
 
 ### 2.1 用户路径
 
-[会话列表](https://github.com/jcp05204-sudo/PulseTalk/blob/07eb518e76d6be4164b258b46bda6002b79af47e/PulseTalk-Web/src/components/chat/SessionList.vue#L87)的原搜索继续快速筛选名称与最近一条消息。增加“搜索聊天记录”入口。会话标题栏的放大镜直接进入当前会话搜索，侧栏入口默认搜索所有有权限的会话。
+[会话列表](https://github.com/AsyncEchoX/PulseTalk/blob/07eb518e76d6be4164b258b46bda6002b79af47e/PulseTalk-Web/src/components/chat/SessionList.vue#L87)的原搜索继续快速筛选名称与最近一条消息。增加“搜索聊天记录”入口。会话标题栏的放大镜直接进入当前会话搜索，侧栏入口默认搜索所有有权限的会话。
 
 1. 桌面端使用约 400 px 右侧抽屉，手机使用全屏面板。输入框下有“全部会话 / 当前会话”、日期区间和“全部 / 文本 / 图片 / 表情 / 红包”筛选。允许只筛日期或类型。
 2. 输入停顿 300 ms 发起请求，取消旧请求并按查询版本丢弃迟到结果。每页 20 条，展示会话、发送人、时间、纯文本片段和关键词高亮。区分加载、无结果、权限变化和请求失败。
@@ -148,15 +148,15 @@ sequenceDiagram
 ### 撤回必须覆盖的读取路径
 
 1. 同一事务设置 `recalled_at`、清除对外正文和搜索记录、追加 `msg.recalled`。引用只保留 ID，事件表不留正文快照。聊天历史保留原位置。历史、离线、上下文、摘要、引用、收藏和会话预览共用同一可见性判断。
-2. [CanalClient](https://github.com/jcp05204-sudo/PulseTalk/blob/07eb518e76d6be4164b258b46bda6002b79af47e/PulseTalk/OfflineDataService/src/main/java/com/shanyangcode/offlinedataservice/client/CanalClient.java#L273) 现状只处理新增，且 ZSET 成员是整段消息 JSON。首版补充 UPDATE 处理，撤回后使对应会话热缓存失效，并在缓存命中后批量查撤回状态。即使 Canal 延迟、旧数据重放，也禁止原文覆盖撤回占位。缓存不完整时用 MySQL 补全。
-3. [MediaReadService](https://github.com/jcp05204-sudo/PulseTalk/blob/07eb518e76d6be4164b258b46bda6002b79af47e/PulseTalk/UserService/src/main/java/com/shanyangcode/userservice/service/MediaReadService.java#L53) 对已撤回消息拒绝新签名。收紧无消息 ID 的本地预览分支，只允许尚未绑定消息的短期本人上传记录。收到撤回推送后关闭大图预览，清理签名缓存、搜索结果及引用摘要。
+2. [CanalClient](https://github.com/AsyncEchoX/PulseTalk/blob/07eb518e76d6be4164b258b46bda6002b79af47e/PulseTalk/OfflineDataService/src/main/java/com/shanyangcode/offlinedataservice/client/CanalClient.java#L273) 现状只处理新增，且 ZSET 成员是整段消息 JSON。首版补充 UPDATE 处理，撤回后使对应会话热缓存失效，并在缓存命中后批量查撤回状态。即使 Canal 延迟、旧数据重放，也禁止原文覆盖撤回占位。缓存不完整时用 MySQL 补全。
+3. [MediaReadService](https://github.com/AsyncEchoX/PulseTalk/blob/07eb518e76d6be4164b258b46bda6002b79af47e/PulseTalk/UserService/src/main/java/com/shanyangcode/userservice/service/MediaReadService.java#L53) 对已撤回消息拒绝新签名。收紧无消息 ID 的本地预览分支，只允许尚未绑定消息的短期本人上传记录。收到撤回推送后关闭大图预览，清理签名缓存、搜索结果及引用摘要。
 4. 已签发且尚未过期的直连地址、对方已复制或下载的副本无法保证随撤回立即消失。界面只承诺撤回会话中的展示。若后续要求每次访问即时失效，再单独设计受控媒体代理。
 
 ## 4. AI 助手
 
 ### 4.1 一条问题、一条回复气泡
 
-现有 [AiChatController](https://github.com/jcp05204-sudo/PulseTalk/blob/07eb518e76d6be4164b258b46bda6002b79af47e/PulseTalk/AiService/src/main/java/com/shanyangcode/aiservice/controller/AiChatController.java#L64) 已提供 `Flux<String>`，而 [RealTimeService](https://github.com/jcp05204-sudo/PulseTalk/blob/07eb518e76d6be4164b258b46bda6002b79af47e/PulseTalk/RealTimeService/src/main/java/com/shanyangcode/realtimeservice/consumer/ConsumerMessageService.java#L168) 当前等待同步结果。建议保留 `qwen4-max` 和原同步接口，在服务之间采用流式 HTTP，浏览器仅维护现有 WebSocket。
+现有 [AiChatController](https://github.com/AsyncEchoX/PulseTalk/blob/07eb518e76d6be4164b258b46bda6002b79af47e/PulseTalk/AiService/src/main/java/com/shanyangcode/aiservice/controller/AiChatController.java#L64) 已提供 `Flux<String>`，而 [RealTimeService](https://github.com/AsyncEchoX/PulseTalk/blob/07eb518e76d6be4164b258b46bda6002b79af47e/PulseTalk/RealTimeService/src/main/java/com/shanyangcode/realtimeservice/consumer/ConsumerMessageService.java#L168) 当前等待同步结果。建议保留 `qwen4-max` 和原同步接口，在服务之间采用流式 HTTP，浏览器仅维护现有 WebSocket。
 
 1. **问题提交**。AI 问题和 `ai_run` 任务同事务创建。建议字段为 `run_id, session_id, user_id, question_message_id UNIQUE, image_message_id, state, lease_until, attempt, answer_message_id, error_code`。同一会话同时只运行一个任务，其他提问排队，界面明确提示。问题重发命中原任务。AI 回复使用独立的内部请求编号 `ai_<questionMessageId>`，并带明确的 `AI_ANSWER` 来源，不能因会话类型为 AI 再触发模型。
 2. **启动生成**。RealTimeService 的专用工作线程通过受保护的内部接口领取排队任务，带任务版本和租约。已提交事件负责唤醒，定期扫描负责补偿漏通知。AiService 以流式响应适配原有 `aiChat.streamChat` 和 `visionChat.stream`，通过内网鉴权的 SSE 接口返回结构化分片。避免同步 Feign 把完整内容一次性读完。文本保留 RAG 和已有工具，图片沿用独立视觉路径。
@@ -184,11 +184,11 @@ sequenceDiagram
 
 ### 4.3 连续图片追问
 
-[VisionChat](https://github.com/jcp05204-sudo/PulseTalk/blob/07eb518e76d6be4164b258b46bda6002b79af47e/PulseTalk/AiService/src/main/java/com/shanyangcode/aiservice/ai/VisionChat.java#L103) 当前在记忆中保存图片提问与文字回答。若首次只问颜色、下一轮再问角落数字，文字记忆可能没有这个细节。需要在下一轮重新读取被选中的原图。
+[VisionChat](https://github.com/AsyncEchoX/PulseTalk/blob/07eb518e76d6be4164b258b46bda6002b79af47e/PulseTalk/AiService/src/main/java/com/shanyangcode/aiservice/ai/VisionChat.java#L103) 当前在记忆中保存图片提问与文字回答。若首次只问颜色、下一轮再问角落数字，文字记忆可能没有这个细节。需要在下一轮重新读取被选中的原图。
 
 1. 发图成功拿到正式 `messageId` 后，在输入框上方显示缩略图和“正在追问这张图 ×”。用户可取消、换图，或在旧图片菜单中选择“针对这张图提问”。选择按账号和会话隔离，切换会话不带入另一个会话。
 2. 首轮图片保持现有上传方式。后续发送文本时增加可选 `body.imageContextMessageId`，其含义与聊天引用 `replyId` 独立。没有选图就走普通文本，禁止静默复用其他会话的最后一张图片。
-3. 服务端依据 ID 查询同一 AI 会话中由本人发送、当前可见且未撤回的图片。复用 [AiImageReader](https://github.com/jcp05204-sudo/PulseTalk/blob/07eb518e76d6be4164b258b46bda6002b79af47e/PulseTalk/RealTimeService/src/main/java/com/shanyangcode/realtimeservice/consumer/AiImageReader.java#L36) 的对象归属和成员校验，从 MinIO 重新读取，沿用 JPEG、PNG、WebP 和 10 MB 限制。模型接收必要的历史文字、原图和本轮问题，Redis 对话记忆与 Kafka 不存 Base64。
+3. 服务端依据 ID 查询同一 AI 会话中由本人发送、当前可见且未撤回的图片。复用 [AiImageReader](https://github.com/AsyncEchoX/PulseTalk/blob/07eb518e76d6be4164b258b46bda6002b79af47e/PulseTalk/RealTimeService/src/main/java/com/shanyangcode/realtimeservice/consumer/AiImageReader.java#L36) 的对象归属和成员校验，从 MinIO 重新读取，沿用 JPEG、PNG、WebP 和 10 MB 限制。模型接收必要的历史文字、原图和本轮问题，Redis 对话记忆与 Kafka 不存 Base64。
 4. 原图不存在、权限变化或内容不可读时，提示“原图片已不可用，请重新上传”，不让模型凭文字猜图。每次追问会重新提交图片供模型处理，输入区要明确告知。首版每轮选择一张，后续再考虑并排比较多图。
 
 ## 5. 任务拆分、发布与验收
