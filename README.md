@@ -152,18 +152,18 @@ flowchart LR
     accDescr: 实时服务将存储命令写入 store-topic，离线服务提交 MySQL 事务后经 push-topic 发布会话事件，实时服务向发送方确认并推送给在线成员。
     subgraph Write["①　写入聊天消息"]
         direction TB
-        Client("发送方 · WebSocket") --> Edge["RealTimeService<br/>校验会话和请求编号"]
-        Edge --> Queue(["Kafka · store-topic"])
-        Queue --> Store["OfflineDataService<br/>按请求去重、核对内容"]
-        Store -->|新消息| DB[("MySQL · 同一事务<br/>消息、索引、会话事件")]
+        Client("发送方<br/>WebSocket") --> Edge["RealTimeService<br/>校验发送请求"]
+        Edge --> Queue(["Kafka<br/>store-topic"])
+        Queue --> Store["OfflineDataService<br/>查重、验指纹"]
+        Store -->|新消息| DB[("MySQL 事务<br/>写消息与索引<br/>写会话事件")]
         Store -.->|重试耗尽| DLT(["store-topic.DLT"])
     end
     subgraph Dispatch["②　发布会话事件"]
         direction TB
-        Poll["CommittedEvents<br/>扫描待发布的事件"] --> Push(["Kafka · push-topic"])
+        Poll["CommittedEvents<br/>扫描待发事件"] --> Push(["Kafka<br/>push-topic"])
         Poll -.->|发布失败| Retry["退避重试"]
         Retry -.-> Poll
-        Push --> Live["RealTimeService<br/>查消息并核对成员"]
+        Push --> Live["RealTimeService<br/>查消息和成员"]
         Live --> Ack("发送方<br/>msg.ack")
         Live --> Peers("在线成员<br/>msg.created")
     end
@@ -195,20 +195,23 @@ flowchart LR
 
 ### 红包领取 · 分配后异步入账
 
-[领取接口](PulseTalk/RedPacketService/src/main/java/com/shanyangcode/redpacketservice/service/impl/RedPacketServiceImpl.java)用 Redis Lua 分配份额，发起 Kafka 异步投递后即可返回领取结果。[领取消费者](PulseTalk/RedPacketService/src/main/java/com/shanyangcode/redpacketservice/consumer/RedPacketConsumer.java)收到事件后才更新余额、写入流水。最后一份还会触发单独的领完事件。
+[领取接口](PulseTalk/RedPacketService/src/main/java/com/shanyangcode/redpacketservice/service/impl/RedPacketServiceImpl.java)用 Redis Lua 分配份额，发起 Kafka 异步投递后即可返回领取结果。
+
+- **领取事件** `topic-redpacket-receive` 由[领取消费者](PulseTalk/RedPacketService/src/main/java/com/shanyangcode/redpacketservice/consumer/RedPacketConsumer.java)处理，在同一事务内写入领取记录、更新余额并写入流水。
+- **领完事件** `topic-redpacket-completed` 仅在最后一份被领取时发出。消费者用 CAS 将红包从“未领完”改为“已领完”，避免覆盖已过期状态。
 
 ```mermaid
 flowchart TB
     accTitle: 红包领取与 Kafka 异步入账
     accDescr: Redis 分配份额后发起异步投递，接口无需等待入账。领取事件触发余额和流水更新，最后一份还会触发领完事件。
-    Lua["Redis Lua<br/>校验资格、判重、分配份额"] -->|领取成功| Send["RedPacketService<br/>异步发送 Kafka 事件"]
-    Send --> Reply("向用户返回领取金额<br/>无需等待入账")
-    Send --> Receive(["topic-redpacket-receive"])
-    Send -->|仅最后一份| Complete(["topic-redpacket-completed"])
-    Receive --> Consumer["RedPacketConsumer<br/>按红包和领取人查重"]
-    Consumer -->|无记录| Tx[("MySQL · 同一事务<br/>领取记录、余额、流水")]
+    Lua["Redis Lua<br/>鉴权与判重<br/>分配领取金额"] -->|领取成功| Send["RedPacketService<br/>异步投递事件"]
+    Send --> Reply("返回领取金额<br/>无需等待入账")
+    Send --> Receive(["Kafka<br/>领取事件"])
+    Send -->|仅最后一份| Complete(["Kafka<br/>领完事件"])
+    Receive --> Consumer["RedPacketConsumer<br/>检查领取记录"]
+    Consumer -->|无记录| Tx[("MySQL 事务<br/>写入领取记录<br/>更新余额<br/>写入流水")]
     Consumer -->|已有记录| Skip("跳过重复入账")
-    Complete --> Final["CAS 更新红包状态<br/>未领完 → 已领完"]
+    Complete --> Final["CAS 更新<br/>标记为已领完"]
 
     classDef topic fill:#eaf2ff,stroke:#4977c0,color:#143d78
     classDef done fill:#e6f6ef,stroke:#298466,color:#125644
