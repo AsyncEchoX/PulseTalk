@@ -139,54 +139,7 @@ npm run test:messaging
 ---
 
 
-## ⚙️ Netty 核心处理流程图
 
-<!-- 表格 + 箭头绘制请求处理链路与事件流转，bgcolor 保证 GitHub 可见，无外部依赖 -->
-<div align="center">
-<table border="0" cellspacing="0" cellpadding="6" width="100%">
-  <tr><td align="center" bgcolor="#e8f0fe"><b>客户端（PulseTalk-Web）</b><br/>WebSocket 握手 <code>ws://host:19101/ws/netty</code> · 子协议 <code>pulsetalk</code> + <code>auth.&lt;token&gt;</code></td></tr>
-  <tr><td align="center"><font size="5">▼</font> TCP 连接建立</td></tr>
-  <tr><td align="center" bgcolor="#d2e3fc"><b>BossGroup（Acceptor 线程）</b><br/>接收连接 <code>bind(19101)</code> → 分配 Channel → 注册到 WorkerGroup</td></tr>
-  <tr><td align="center"><font size="5">▼</font> Channel 注册</td></tr>
-  <tr><td align="center" bgcolor="#d2e3fc"><b>WorkerGroup（NioEventLoopGroup）</b><br/>I/O 读写事件轮询 · 每个 Channel 绑定唯一 EventLoop（无锁串行化）</td></tr>
-  <tr><td align="center"><font size="5">▼</font> 数据入站（Inbound）</td></tr>
-  <tr><td align="center">
-    <b>ChannelPipeline（Handler 责任链，数据依次流经）</b>
-    <table border="0" cellspacing="0" cellpadding="6" width="100%">
-      <tr align="center" bgcolor="#fce8b2">
-        <td>① IdleStateHandler<br/><font size="2">读空闲 60s 心跳检测</font></td><td>▶</td>
-        <td>② HttpServerCodec<br/><font size="2">HTTP 请求解码</font></td><td>▶</td>
-        <td>③ ChunkedWriteHandler<br/><font size="2">分块写出</font></td><td>▶</td>
-        <td>④ HttpObjectAggregator<br/><font size="2">聚合完整请求</font></td>
-      </tr>
-      <tr align="center" bgcolor="#f9cb9c">
-        <td>⑤ WebSocketAuthHeader<br/><font size="2">Token 鉴权<br/>注册 userId↔Channel</font></td><td>▶</td>
-        <td>⑥ WebSocketServer<br/>ProtocolHandler<br/><font size="2">握手升级为 WS</font></td><td>▶</td>
-        <td colspan="2">⑦ WebSocketHandel（业务 Handler）<br/><font size="2">ping→pong · 文本消息处理 · 异常捕获</font></td>
-      </tr>
-    </table>
-  </td></tr>
-  <tr><td align="center"><font size="5">▼</font> 文本消息（业务处理）</td></tr>
-  <tr><td align="center" bgcolor="#d9ead3">
-    <b>消息业务链路</b><br/>
-    V2 客户端协商协议 → 校验通道身份和会话 → 分配候选消息 ID → <b>Kafka store-topic</b><br/>
-    ⇓ OfflineDataService 去重并提交消息、索引和事件 → 发布事件到 <b>push-topic</b><br/>
-    ⇓ RealTimeService 按有效成员推送，向发送方确认正式消息 ID。掉线后按序号补拉。
-  </td></tr>
-  <tr><td align="center"><font size="5">▲</font> 响应返回（Outbound，Pipeline 反向写回）</td></tr>
-  <tr><td align="center" bgcolor="#e8f0fe"><b>客户端</b> 接收推送 / pong 心跳应答 / 失败重发（clientMessageId 幂等）</td></tr>
-</table>
-
-<p><b>事件流转（连接生命周期）</b></p>
-<table border="0" cellspacing="0" cellpadding="6" width="100%">
-  <tr align="center" bgcolor="#ead1dc">
-    <td>channelActive<br/><font size="2">连接建立</font></td><td>▶</td>
-    <td>channelRead<br/><font size="2">消息读取与分发</font></td><td>▶</td>
-    <td>userEventTriggered<br/><font size="2">心跳超时 → 关闭空闲连接</font></td><td>▶</td>
-    <td>channelInactive / handlerRemoved<br/><font size="2">条件删除映射，防止误删重连新 Channel</font></td><td>▶</td>
-    <td>exceptionCaught<br/><font size="2">异常统一清理并关闭</font></td>
-  </tr>
-</table>
 </div>
 
 ## License
