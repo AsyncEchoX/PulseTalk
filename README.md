@@ -4,7 +4,7 @@
 
 基于 **Spring Cloud、Netty WebSocket 和 Vue 3** 的即时通信系统。支持好友与群组聊天、图片、红包、全文搜索，以及能连续看图的通义千问助手。
 
-[快速启动](#快速启动windows-本地开发) · [设计方案](docs/PulseTalk-core-plan.md) · [升级、协议与实测结果](docs/messaging-verification.md) · [复跑压测](docs/messaging-load.md)
+[快速启动](#快速启动windows-本地开发) · [Kafka 异步投递](#kafka-异步投递流程图) · [设计方案](docs/PulseTalk-core-plan.md) · [升级、协议与实测结果](docs/messaging-verification.md) · [复跑压测](docs/messaging-load.md)
 
 ## 界面预览
 
@@ -137,6 +137,88 @@ npm run test:messaging
 
 
 </div>
+
+## Kafka 异步投递流程图
+
+### 聊天消息 · 提交后再推送
+
+V2 客户端用 `clientMessageId` 标识一次发送。[实时服务](PulseTalk/RealTimeService/src/main/java/com/shanyangcode/realtimeservice/websocket/WebSocketHandel.java)以 `sessionId` 为分区键向 `store-topic` 投递存储命令。事务提交后，`push-topic` 才会收到新消息事件。
+
+**发送方何时看到“已发送”？** [推送服务](PulseTalk/RealTimeService/src/main/java/com/shanyangcode/realtimeservice/consumer/CommittedPush.java)向在线发送方返回 `msg.ack`（`PERSISTED`），并向在线成员（含发送方）推送 `msg.created`。回执确认消息已入库，接收方此时可能仍然离线。
+
+```mermaid
+flowchart LR
+    accTitle: V2 聊天消息的 Kafka 异步投递流程
+    accDescr: 实时服务将存储命令写入 store-topic，离线服务提交 MySQL 事务后经 push-topic 发布会话事件，实时服务向发送方确认并推送给在线成员。
+    subgraph Write["①　写入聊天消息"]
+        direction TB
+        Client("发送方 · WebSocket") --> Edge["RealTimeService<br/>校验会话和请求编号"]
+        Edge --> Queue(["Kafka · store-topic"])
+        Queue --> Store["OfflineDataService<br/>按请求去重、核对内容"]
+        Store -->|新消息| DB[("MySQL · 同一事务<br/>消息、索引、会话事件")]
+        Store -.->|重试耗尽| DLT(["store-topic.DLT"])
+    end
+    subgraph Dispatch["②　发布会话事件"]
+        direction TB
+        Poll["CommittedEvents<br/>扫描待发布的事件"] --> Push(["Kafka · push-topic"])
+        Poll -.->|发布失败| Retry["退避重试"]
+        Retry -.-> Poll
+        Push --> Live["RealTimeService<br/>查消息并核对成员"]
+        Live --> Ack("发送方<br/>msg.ack")
+        Live --> Peers("在线成员<br/>msg.created")
+    end
+    Write -->|提交后| Dispatch
+
+    classDef topic fill:#eaf2ff,stroke:#4977c0,color:#143d78
+    classDef done fill:#e6f6ef,stroke:#298466,color:#125644
+    classDef recovery fill:#fff5e3,stroke:#c38229,color:#774304
+    classDef svc fill:#f3f6fa,stroke:#8295ab,color:#24394e
+    class Queue,Push topic
+    class DB,Ack,Peers,Client done
+    class Retry,DLT recovery
+    class Edge,Store,Poll,Live svc
+    style Write fill:transparent,stroke:#91a2b7
+    style Dispatch fill:transparent,stroke:#91a2b7
+```
+
+<details>
+<summary>重复发送、存储失败和断线分别怎么处理？</summary>
+
+| 情况 | 处理方式 |
+| --- | --- |
+| 同一请求再次到达 | [存储服务](PulseTalk/OfflineDataService/src/main/java/com/shanyangcode/offlinedataservice/service/MessageJournal.java)按发送者、会话和请求编号查重。指纹一致时经 `push-topic` 返回原消息 ID 和序号，冲突时返回 `msg.rejected`。 |
+| 存储消费异常 | [失败处理器](PulseTalk/OfflineDataService/src/main/java/com/shanyangcode/offlinedataservice/consumer/StoreRecovery.java)对可重试异常每隔 1 秒重试，最多 4 次，耗尽后转入 `store-topic.DLT`。 |
+| 入库后发布失败 | [事件发布器](PulseTalk/OfflineDataService/src/main/java/com/shanyangcode/offlinedataservice/consumer/CommittedEvents.java)保留 `message_event` 中的待发布记录，退避重试。Kafka 确认后才批量标记已发布。 |
+| 回执丢失或连接中断 | 客户端调用[同步接口](PulseTalk/OfflineDataService/src/main/java/com/shanyangcode/offlinedataservice/controller/SyncController.java)，按原请求编号查回执，按会话序号补拉事件。事件不连续时用近期快照恢复。 |
+
+</details>
+
+### 红包领取 · 分配后异步入账
+
+[领取接口](PulseTalk/RedPacketService/src/main/java/com/shanyangcode/redpacketservice/service/impl/RedPacketServiceImpl.java)用 Redis Lua 分配份额，发起 Kafka 异步投递后即可返回领取结果。[领取消费者](PulseTalk/RedPacketService/src/main/java/com/shanyangcode/redpacketservice/consumer/RedPacketConsumer.java)收到事件后才更新余额、写入流水。最后一份还会触发单独的领完事件。
+
+```mermaid
+flowchart TB
+    accTitle: 红包领取与 Kafka 异步入账
+    accDescr: Redis 分配份额后发起异步投递，接口无需等待入账。领取事件触发余额和流水更新，最后一份还会触发领完事件。
+    Lua["Redis Lua<br/>校验资格、判重、分配份额"] -->|领取成功| Send["RedPacketService<br/>异步发送 Kafka 事件"]
+    Send --> Reply("向用户返回领取金额<br/>无需等待入账")
+    Send --> Receive(["topic-redpacket-receive"])
+    Send -->|仅最后一份| Complete(["topic-redpacket-completed"])
+    Receive --> Consumer["RedPacketConsumer<br/>按红包和领取人查重"]
+    Consumer -->|无记录| Tx[("MySQL · 同一事务<br/>领取记录、余额、流水")]
+    Consumer -->|已有记录| Skip("跳过重复入账")
+    Complete --> Final["CAS 更新红包状态<br/>未领完 → 已领完"]
+
+    classDef topic fill:#eaf2ff,stroke:#4977c0,color:#143d78
+    classDef done fill:#e6f6ef,stroke:#298466,color:#125644
+    classDef svc fill:#f3f6fa,stroke:#8295ab,color:#24394e
+    class Receive,Complete topic
+    class Tx,Reply,Final done
+    class Lua,Send,Consumer,Skip svc
+```
+
+**如何避免重复入账？** Redis 拦截重复领取，消费者入账前查重，[数据库联合唯一索引](PulseTalk/docker/mysql/init/01-schema.sql)保证同一红包、同一领取人只写入一条领取记录。若 Redis 已登记领取而事件未送达 Kafka，仍需通过对账发现并补偿遗漏的入账。
 
 ## License
 
