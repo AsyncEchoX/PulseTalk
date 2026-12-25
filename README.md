@@ -4,7 +4,7 @@
 
 基于 **Spring Cloud、Netty WebSocket 和 Vue 3** 的即时通信系统。支持好友与群组聊天、图片、红包、全文搜索，以及能连续看图的通义千问助手。
 
-[快速启动](#快速启动windows-本地开发) · [Kafka 异步投递](#kafka-异步投递流程图) · [设计方案](docs/PulseTalk-core-plan.md) · [升级、协议与实测结果](docs/messaging-verification.md) · [复跑压测](docs/messaging-load.md)
+[快速启动](#快速启动windows-本地开发) · [Kafka 异步投递](#kafka-异步投递流程图) · [消息冷热存储](#消息冷热存储流程图) · [设计方案](docs/PulseTalk-core-plan.md) · [升级、协议与实测结果](docs/messaging-verification.md) · [复跑压测](docs/messaging-load.md)
 
 ## 界面预览
 
@@ -222,6 +222,66 @@ flowchart TB
 ```
 
 **如何避免重复入账？** Redis 拦截重复领取，消费者入账前查重，[数据库联合唯一索引](PulseTalk/docker/mysql/init/01-schema.sql)保证同一红包、同一领取人只写入一条领取记录。若 Redis 已登记领取而事件未送达 Kafka，仍需通过对账发现并补偿遗漏的入账。
+
+## 消息冷热存储流程图
+
+MySQL 保存完整的聊天记录。[Canal 客户端](PulseTalk/OfflineDataService/src/main/java/com/shanyangcode/offlinedataservice/client/CanalClient.java#L247-L343)订阅消息表的 binlog，按会话将新消息写入 Redis ZSet，用创建时间戳作为 `score`。每次写入只保留最近 **7 天**的消息，并将会话键的有效期重置为 **8 天**，让不活跃的会话缓存自动过期。
+
+```mermaid
+flowchart LR
+    accTitle: 消息冷热存储与历史消息分页
+    accDescr: Canal 订阅 MySQL 的消息表变更，维护近七天的会话缓存。翻页时按时间和消息 ID 从 Redis 与 MySQL 选取消息，去重排序后返回，并保存页尾游标。
+    subgraph Write["①　同步热消息"]
+        direction TB
+        Db[("MySQL<br/>全量消息")] -->|binlog| Canal["Canal<br/>解析消息变更"]
+        Canal -->|新增| Score["创建时间<br/>作为 score"]
+        Score --> Add[("Redis ZSet<br/>按会话写入")]
+        Add --> Trim["裁剪旧消息<br/>保留近 7 天"]
+        Trim --> Hot("会话键 TTL<br/>重置为 8 天")
+        Canal -->|更新或删除| Drop["删除会话缓存"]
+    end
+    subgraph Read["②　查询历史消息"]
+        direction TB
+        Ask("校验会话成员<br/>读取分页游标") -->|近 7 天| Fetch["Redis ZSet<br/>取齐同分消息"]
+        Ask -->|更早| Sql[("MySQL<br/>按游标查询")]
+        Fetch -->|缓存结果| Merge["按 ID 去重<br/>时间、ID 降序"]
+        Fetch -.->|按需补查| Sql
+        Sql --> Merge
+        Merge --> Page["截取一页<br/>核对消息状态"]
+        Page --> Next("保存页尾游标<br/>时间 + ID")
+    end
+    Write ~~~ Read
+
+    classDef cache fill:#eaf2ff,stroke:#4977c0,color:#143d78
+    classDef data fill:#e6f6ef,stroke:#298466,color:#125644
+    classDef check fill:#fff5e3,stroke:#c38229,color:#774304
+    classDef svc fill:#f3f6fa,stroke:#8295ab,color:#24394e
+    class Add,Fetch cache
+    class Db,Hot,Sql,Next data
+    class Drop,Trim check
+    class Score,Canal,Ask,Merge,Page svc
+    style Write fill:transparent,stroke:#91a2b7
+    style Read fill:transparent,stroke:#91a2b7
+```
+
+**翻页时如何合并冷热数据？**
+
+- **选择数据源**　[历史消息查询](PulseTalk/OfflineDataService/src/main/java/com/shanyangcode/offlinedataservice/service/impl/MessageServiceImpl.java#L210-L237)先看游标时间。距今已满 7 天就直接查 MySQL，近 7 天内先查 Redis。
+- **补齐候选消息**　缓存不足一页、未传 `beforeMessageId` 或游标位于最近 60 秒内，满足任一条件就用同一游标补查 MySQL，减少 Canal 同步延迟造成的漏读。
+- **合并并返回**　按消息 ID 去重，再按创建时间、消息 ID 依次降序取一页。返回前[按 ID 核对可见性、撤回和引用状态](PulseTalk/OfflineDataService/src/main/java/com/shanyangcode/offlinedataservice/service/MessageAccess.java#L65-L83)。
+
+### 同一秒的消息怎样跨页？
+
+假设 `12:00:00` 有三条消息，ID 为 `104`、`103`、`102`，上一秒还有 `101`。每页取两条。若第二页只查早于 `12:00:00` 的消息，就会跳过 `102`。
+
+| 请求 | 游标 `(beforeTime, beforeMessageId)` | 返回的消息 ID |
+| --- | --- | --- |
+| 第一页 | `12:00:01`，未传 ID | `104`、`103` |
+| 第二页 | `(12:00:00, 103)` | **`102`**、`101` |
+
+`beforeTime` 在请求中使用毫秒时间戳，表中简写为时分秒。
+
+Redis 中同分消息按成员字符串的字典序排列，顺序可能与消息 ID 不同。[分页逻辑](PulseTalk/OfflineDataService/src/main/java/com/shanyangcode/offlinedataservice/service/impl/MessageServiceImpl.java#L239-L289)会先取齐页尾同分的消息，再按 ID 排序截取。[客户端](PulseTalk-Web/src/stores/chat.ts#L335-L343)保存页尾消息的时间和 ID，下一页先取**同一时间且 ID 更小**的消息，再取更早的消息。
 
 ## License
 
